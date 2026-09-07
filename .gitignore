@@ -3,3 +3,4 @@ dist
 package-lock.json
 src/index.ts
 salida.txt
+*.log
