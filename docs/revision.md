@@ -32,7 +32,7 @@ Referencias a código: [src/index.ts](../src/index.ts).
   - **Resuelto:** renombrado a `startDate`.
   - **Hallazgo extra:** `pols-validator` 4.x exige `PRules.PDateClass = PDate` antes de validar fechas; sin eso lanza error en cuanto un schedule trae `validity`. Se registra al inicio de `index.ts`.
   - **Hallazgo extra:** `isDate()` truncaba la hora (`clearClockTime`), por lo que una `endDate` con hora quedaba en 00:00. Se cambió a `isDateTime()` para respetar la hora indicada.
-  - **Pendiente de decidir:** una `endDate` solo con fecha (`'2030-12-31'`) equivale a las 00:00, es decir, el último día **no** se ejecuta. ¿Debería ser inclusiva (hasta las 23:59)?
+  - **Decidido (se deja como está):** `endDate` es un instante exacto. Una `endDate` solo con fecha (`'2030-12-31'`) equivale a las 00:00, por lo que ese día no se ejecuta. Para incluirlo hay que indicar la hora (`'2030-12-31 23:59'`).
   - Verificado: `startDate` futura y `endDate` pasada se omiten; vigente y sin `validity` se ejecutan.
 
 - [ ] **1.5 `stopTask` en Linux/macOS no mata el proceso** ([index.ts:332](../src/index.ts#L332))
