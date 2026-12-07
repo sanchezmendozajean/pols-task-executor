@@ -6,7 +6,7 @@ import { PLogger, PLoggerLogParams } from 'pols-logger'
 import { PDate } from 'pols-date'
 import os from 'os'
 
-export type PCommand = string | (() => Promise<void>)
+export type PCommand = string | (() => void | Promise<void>)
 
 export enum PStdType {
 	OUT = 'OUT',
@@ -133,10 +133,23 @@ const run = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, typeOfExecution: P
 				pTaskExecutor.onStd?.({ task, type: PStdType.ERROR, data: data.toString().trim() })
 			})
 		} else {
-			task.command.bind(pTaskExecutor)().then(() => {
+			const command = task.command
+
+			/* Promise.resolve().then captura tanto errores síncronos como funciones que no retornan una promesa */
+			Promise.resolve().then(() => command.call(pTaskExecutor)).then(() => {
+				finishTask(task)
 				pTaskExecutor.log.info({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} finalizada` })
-			}).catch((error: Error) => {
+				return false
+			}, (error: Error) => {
+				finishTask(task)
 				pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} finalizada con error`, body: error })
+				return true
+			}).then((hasError) => {
+				try {
+					pTaskExecutor.onAfterExecute?.({ task, type: typeOfExecution, code: hasError ? 1 : 0, error: hasError, killed: false })
+				} catch (error) {
+					pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} dio error en el evento "onAfterExecute"`, body: error })
+				}
 			})
 		}
 	} catch (error) {
@@ -187,7 +200,7 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 				pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `La propiedad 'schedule' del elemento '${i}' (ID ${task.id}) no tiene un formato de programación correcta: ${validationResult.messages}`, body: validationResult.messages })
 				continue
 			}
-			schedule = validationResult.result
+			schedule = validationResult.sanitized
 
 			/* Se verifica la vigencia de la programación */
 			const startDateValue = schedule.validity?.startDate
@@ -227,7 +240,7 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 				}
 
 				/* Verifica si, de acuerdo a la cantidad indicada en every, la tarea se debe ejecutar */
-				if (now.minutesDifference(startTime) % schedule.every != 0) continue
+				if (now.minutesDifference(startTime, { integerOnly: true }) % schedule.every != 0) continue
 			} else if (('minutes' in schedule && schedule.minutes?.length) || ('hours' in schedule && schedule.hours?.length)) {
 				if (schedule.hours?.length && !schedule.hours.includes(now.hour)) continue
 				if (schedule.minutes?.length && !schedule.minutes.includes(now.minute)) continue

@@ -1,0 +1,107 @@
+# Revisión de pols-task-executor
+
+Lista de puntos a atender uno a uno. Marcar `[x]` al terminar y anotar la decisión tomada si aplica.
+
+Referencias a código: [src/index.ts](../src/index.ts).
+
+---
+
+## 1. Bugs reales
+
+- [x] **1.1 `every` falla con muchos valores** ([index.ts:230](../src/index.ts#L230))
+  Con `pols-date` 2.x, `minutesDifference` devolvía solo el componente de minutos (0-59), no el total, y `every: 7`, `45` o `90` se desfasaba.
+  - **Resuelto:** `pols-date` 3.0.0 devuelve minutos totales. Se llama con `{ integerOnly: true }` para obtener un entero (el tick llega con `:00.5`, sin esa opción el valor sería fraccionario y `% every` nunca daría 0).
+  - Nota: `package.json` ya exige `^3.0.0`.
+
+- [x] **1.2 Tareas con función quedan en RUNNING para siempre** ([index.ts:136](../src/index.ts#L136))
+  El `.then/.catch` solo escribía el log: no llamaba a `finishTask` ni a `onAfterExecute`, y la tarea no volvía a correr.
+  - **Resuelto:** al terminar (con éxito o error) se llama a `finishTask` y a `onAfterExecute` (`code` 0/1, `killed: false`), protegido con `try/catch` como en los procesos.
+  - Se envuelve en `Promise.resolve().then(...)`, así se capturan errores síncronos y funciones que no retornan promesa. `PCommand` ahora es `() => void | Promise<void>`.
+  - Verificado con una prueba manual: async, sync normal y sync que lanza error vuelven a `REPOSE`, disparan `onAfterExecute` y se pueden ejecutar de nuevo.
+  - Pendiente aparte: `duration` sigue sin calcularse (2.3).
+
+- [ ] **1.3 `shellQuote.parse(...).filter(string)` descarta operadores en silencio** ([index.ts:98](../src/index.ts#L98))
+  `a && b` se ejecuta como `a b`. Pipes, redirecciones `>`, globs `*.js` y variables `$VAR` se pierden o se vacían.
+  - **Decisión pendiente:** (a) `shell: true`, (b) rechazar comandos con operadores con un error claro, (c) documentar que es solo `ejecutable + args`.
+
+- [ ] **1.4 Typo `starDate` en la validación** ([index.ts:174](../src/index.ts#L174))
+  Si el validador descarta claves desconocidas, `validity.startDate` se pierde en `validationResult.result` y nunca se respeta.
+  - **Corrección:** renombrar a `startDate` y **probar** si realmente se perdía.
+
+- [ ] **1.5 `stopTask` en Linux/macOS no mata el proceso** ([index.ts:332](../src/index.ts#L332))
+  `pkill -TERM -P pid` mata hijos, no el proceso mismo.
+  - Si se lanza `node script.js` directo, sigue vivo y la promesa nunca resuelve.
+  - No hay timeout si `taskkill` falla.
+  - Llamar a `stopTask` dos veces deja la primera promesa colgada.
+  - **Alternativas:** `detached: true` + `process.kill(-pid)`, o `tree-kill`. Añadir timeout y reutilizar la promesa pendiente.
+
+- [ ] **1.6 `stop()` usa `clearInterval` sobre un `setTimeout`** ([index.ts:301](../src/index.ts#L301))
+  Funciona en Node pero el tipo de `idTimer` es incorrecto. Además, `start()` dos veces crea dos timers y duplica ejecuciones.
+  - **Corrección:** `clearTimeout`, tipar bien `idTimer`, guard en `start()`.
+
+- [ ] **1.7 Código muerto en `startTime > endTime`** ([index.ts:224](../src/index.ts#L224))
+  Llega después de los `continue` que ya filtran esos casos, así que el error nunca se loguea. Tampoco se soportan rangos nocturnos (22:00 → 06:00).
+  - **Corrección:** validar al registrar la tarea; decidir si se soportan rangos nocturnos.
+
+---
+
+## 2. Robustez
+
+- [ ] **2.1 Excepciones sin capturar:** `onInterval` no tiene `try/catch`; `onStd` se invoca en eventos de stream sin protección (`onAfterExecute` sí la tiene). Un error tumba el proceso.
+- [ ] **2.2 `killMethods` global al módulo** ([index.ts:84](../src/index.ts#L84)): indexado por `task.id`, dos instancias de `PTaskExecutor` se pisan. Moverlo a un campo por tarea.
+- [ ] **2.3 `duration` nunca se calcula**, aunque existe en `PTaskSystem`.
+- [ ] **2.4 `removeTask` no detiene** una tarea en ejecución.
+- [ ] **2.5 Chunks de stdout/stderr tratados como líneas completas:** pueden traer varias líneas, cortar una a la mitad o partir un carácter multibyte. Usar `readline` o `StringDecoder`.
+- [ ] **2.6 Solapamiento silencioso:** si la tarea sigue corriendo cuando le toca de nuevo, se omite sin rastro. Añadir `log.warning`.
+- [ ] **2.7 Fallo de `spawn` (ej. ENOENT):** puede que no se dispare `onAfterExecute`, porque solo se llama desde `close`.
+
+---
+
+## 3. Precisión y optimización
+
+- [ ] **3.1 Validar una sola vez en `set()`** ([index.ts:172](../src/index.ts#L172)): hoy se construyen los `rules()` cada minuto, por tarea y por schedule. Guardar el schedule normalizado y fallar rápido; evita repetir el mismo log de error cada minuto.
+- [ ] **3.2 Tick truncado al minuto:** evaluar todo contra un `tick` sin segundos/ms (hoy `now` llega con `:00.5`). Guardar el último minuto evaluado para no duplicar ejecuciones si el reloj retrocede (NTP, DST).
+- [ ] **3.3 Offset de +500 ms** ([index.ts:152](../src/index.ts#L152)): seguro pero retrasa cada tarea 0,5 s. Con 20-50 ms bastaría una vez el tick esté truncado.
+- [ ] **3.4 Log ruidoso:** `log.info('Revisando tareas…')` cada minuto → pasar a `debug`. El getter `log` crea un objeto nuevo en cada acceso.
+- [ ] **3.5 Semántica de `days` + `weekDays`:** se combinan con AND; cron usa OR. Documentar o decidir.
+- [ ] **3.6 Zona horaria:** se usa hora local sin opción de elegir otra. Documentar.
+- [ ] **3.7 `success` sin `break`:** al cumplirse un schedule se siguen evaluando los demás (menor).
+
+---
+
+## 4. Paquete
+
+- [ ] **4.1 devDependencies sin uso:** `express`, `body-parser`, `jsonwebtoken`, `mime-types`, `express-fileupload` (y sus `@types`).
+- [ ] **4.2 `ts-node-dev` no está declarado** y el script `test` no recibe archivo.
+- [ ] **4.3 Sin `files` ni `exports`**, `description` vacía, sin `prepublishOnly: build`.
+- [ ] **4.4 `strict: false`** oculta `null`/`undefined` (ej. `task.process = null`).
+- [ ] **4.5 Sin tests automatizados:** probar el timer con fake timers, y `every` en particular.
+
+---
+
+## 5. Mejora: tareas como función (`todo`)
+
+`PCommand` ya admite `() => Promise<void>`, pero con el bug 1.2. Resolver 1.2 antes de empezar.
+
+```ts
+tasks: [{
+  schedule: { every: 10 },
+  todo: () => { ... }
+}]
+```
+
+- [ ] **5.1** `todo` como nombre nuevo, manteniendo `command` como alias compatible.
+- [ ] **5.2** Soportar funciones síncronas y asíncronas.
+- [ ] **5.3** Pasar contexto `{ task, type, signal: AbortSignal }` para que `stopTask` pueda cancelar.
+- [ ] **5.4** Mismo ciclo de vida que los procesos: estado, `duration`, `onBeforeExecute` / `onAfterExecute`, manejo de errores.
+- [ ] **5.5** Tipos: exigir `command` **o** `todo` (unión discriminada); `workPath` solo aplica a comandos.
+
+---
+
+## Orden sugerido
+
+1. Bugs 1.1, 1.2, 1.4, 1.6 y 3.1 (validación en `set()`) + 3.2 (tick truncado).
+2. Decidir 1.3 (shell) y 1.5 (kill).
+3. Robustez (sección 2).
+4. Mejora `todo` (sección 5).
+5. Paquete y tests (sección 4), idealmente tests antes del paso 1.
