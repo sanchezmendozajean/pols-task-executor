@@ -30,9 +30,8 @@
 	},
 	"dependencies": {
 		"cross-spawn": "^7.0.6",
-		"pols-date": "^1.3.5",
-		"pols-logger": "^1.0.1",
-		"pols-validator": "^2.4.5",
-		"shell-quote": "^1.8.2"
+		"pols-date": "^3.0.0",
+		"pols-logger": "^2.0.1",
+		"pols-validator": "^4.2.7"
 	}
 }
