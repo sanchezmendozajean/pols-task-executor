@@ -28,6 +28,8 @@ export type PTaskDeclaration = {
 	schedule: PSchedule | PSchedule[]
 	command: PCommand
 	workPath?: string
+	/** Ejecuta el comando (string) dentro de una shell, permitiendo pipes, "&&", redirecciones, etc. Por defecto false */
+	shell?: boolean
 }
 
 export type PTaskParams = {
@@ -40,6 +42,7 @@ export class PTaskSystem {
 	schedule: PSchedule | PSchedule[]
 	command: PCommand
 	workPath?: string
+	shell?: boolean
 	status: PTaskStatuses
 	runningStart?: PDate
 	runningEnd?: PDate
@@ -83,6 +86,25 @@ const finishTask = (task: PTaskSystem) => {
 
 const killMethods: Record<string, () => void> = {}
 
+/**
+ * Convierte un comando en ejecutable + argumentos. Las variables ($VAR) se expanden con el entorno actual.
+ * Si el comando contiene operadores de shell (&&, |, >, ;), globs o comentarios, lanza un error en lugar de
+ * ignorarlos en silencio (para eso existe la opción `shell: true` de la tarea).
+ */
+const parseCommand = (command: string) => {
+	const parsed = shellQuote.parse(command, process.env as Record<string, string>)
+	const unsupported = parsed.filter(v => typeof v != 'string')
+	if (unsupported.length) {
+		const found = unsupported.map(v => {
+			if ('op' in v) return v.op == 'glob' ? (v as { pattern: string }).pattern : v.op
+			return '#'
+		}).join(' ')
+		throw new Error(`El comando contiene elementos de shell no soportados (${found}). Use "shell: true" en la tarea para ejecutarlo en una shell`)
+	}
+	if (!parsed.length) throw new Error('El comando está vacío')
+	return parsed as string[]
+}
+
 const run = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, typeOfExecution: PTypeOfExecution) => {
 	task.status = PTaskStatuses.RUNNING
 	task.runningStart = new PDate
@@ -95,11 +117,9 @@ const run = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, typeOfExecution: P
 		pTaskExecutor.onBeforeExecute?.({ task, type: typeOfExecution })
 
 		if (typeof task.command == 'string') {
-			const args = shellQuote.parse(task.command).filter(v => typeof v == 'string')
-			const process = spawn(args[0], args.slice(1), {
-				cwd: task.workPath,
-				stdio: 'pipe',
-			})
+			const process = task.shell
+				? spawn(task.command, [], { cwd: task.workPath, stdio: 'pipe', shell: true })
+				: ((args) => spawn(args[0], args.slice(1), { cwd: task.workPath, stdio: 'pipe' }))(parseCommand(task.command))
 
 			task.process = process
 
@@ -153,9 +173,13 @@ const run = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, typeOfExecution: P
 			})
 		}
 	} catch (error) {
-		task.status = PTaskStatuses.REPOSE
-		task.runningEnd = new PDate
+		finishTask(task)
 		pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} finalizada con error`, body: error })
+		try {
+			pTaskExecutor.onAfterExecute?.({ task, type: typeOfExecution, code: 1, error: true, killed: false })
+		} catch (error) {
+			pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} dio error en el evento "onAfterExecute"`, body: error })
+		}
 	}
 }
 
@@ -290,6 +314,7 @@ export class PTaskExecutor {
 			}
 			task.command = taskDeclaration.command
 			task.workPath = taskDeclaration.workPath
+			task.shell = taskDeclaration.shell
 			task.schedule = taskDeclaration.schedule
 
 			this.tasks[id] = task

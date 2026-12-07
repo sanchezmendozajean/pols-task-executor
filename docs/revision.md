@@ -20,9 +20,12 @@ Referencias a código: [src/index.ts](../src/index.ts).
   - Verificado con una prueba manual: async, sync normal y sync que lanza error vuelven a `REPOSE`, disparan `onAfterExecute` y se pueden ejecutar de nuevo.
   - Pendiente aparte: `duration` sigue sin calcularse (2.3).
 
-- [ ] **1.3 `shellQuote.parse(...).filter(string)` descarta operadores en silencio** ([index.ts:98](../src/index.ts#L98))
-  `a && b` se ejecuta como `a b`. Pipes, redirecciones `>`, globs `*.js` y variables `$VAR` se pierden o se vacían.
-  - **Decisión pendiente:** (a) `shell: true`, (b) rechazar comandos con operadores con un error claro, (c) documentar que es solo `ejecutable + args`.
+- [x] **1.3 `shellQuote.parse(...).filter(string)` descarta operadores en silencio** ([index.ts:91](../src/index.ts#L91))
+  `a && b` se ejecutaba como `a b`. Pipes, redirecciones `>`, globs `*.js` y variables `$VAR` se perdían o se vaciaban.
+  - **Decisión:** por defecto se mantiene `ejecutable + args`, pero los operadores/globs/comentarios y el comando vacío producen un error claro (la tarea no se ejecuta, se loguea y se dispara `onAfterExecute` con `error: true`). Opción `shell: true` por tarea para quien necesite pipes, `&&`, etc.
+  - Las variables `$VAR` ahora se expanden con `process.env` (en Windows `%VAR%` no se expande sin `shell: true`).
+  - Efecto lateral: si `run` falla antes de lanzar el proceso (incluido `onBeforeExecute` que lanza error), ahora también se dispara `onAfterExecute` (parte del 2.7).
+  - Verificado: comando válido, operador `&&`, glob, vacío y `shell: true`.
 
 - [ ] **1.4 Typo `starDate` en la validación** ([index.ts:174](../src/index.ts#L174))
   Si el validador descarta claves desconocidas, `validity.startDate` se pierde en `validationResult.result` y nunca se respeta.
