@@ -1,10 +1,13 @@
-import { rules } from 'pols-validator'
+import { rules, PRules } from 'pols-validator'
 import { spawn } from 'cross-spawn'
 import * as crypto from 'crypto'
 import * as shellQuote from 'shell-quote'
 import { PLogger, PLoggerLogParams } from 'pols-logger'
 import { PDate } from 'pols-date'
 import os from 'os'
+
+/* pols-validator necesita conocer la clase de fecha para validar fechas */
+PRules.PDateClass = PDate
 
 export type PCommand = string | (() => void | Promise<void>)
 
@@ -208,8 +211,8 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 
 			const validationResult = rules({ label: 'schedule', required: true }).isObject({
 				validity: rules().isObject({
-					starDate: rules().isDate(),
-					endDate: rules().isDate(),
+					startDate: rules().isDateTime(),
+					endDate: rules().isDateTime(),
 				}),
 				weekDays: rules().isArray(i => rules({ label: `Elemento ${i}` }).floor().isGte(0).isLte(6)),
 				days: rules().isArray(i => rules({ label: `Elemento ${i}` }).floor().isGte(1).isLte(31)),
