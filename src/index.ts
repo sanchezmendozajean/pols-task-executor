@@ -4,6 +4,7 @@ import * as crypto from 'crypto'
 import * as shellQuote from 'shell-quote'
 import { PLogger, PLoggerLogParams } from 'pols-logger'
 import { PDate } from 'pols-date'
+import * as readline from 'readline'
 import os from 'os'
 
 /* pols-validator necesita conocer la clase de fecha para validar fechas */
@@ -91,6 +92,7 @@ export enum PTaskStatuses {
 const finishTask = (task: PTaskSystem) => {
 	task.status = PTaskStatuses.REPOSE
 	task.runningEnd = new PDate
+	task.duration = task.runningStart ? task.runningEnd.timestamp - task.runningStart.timestamp : null
 }
 
 /** Procesos descendientes de `pid` (los más profundos primero), usando `pgrep`. Solo para Linux/macOS */
@@ -156,7 +158,21 @@ const run = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, typeOfExecution: P
 
 			task.process = process
 
-			process.on('close', (code) => {
+			/* Un error en el manejador del evento no debe tumbar el proceso */
+			const emitStd = (type: PStdType, data: string) => {
+				try {
+					pTaskExecutor.onStd?.({ task, type, data })
+				} catch (error) {
+					pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} dio error en el evento "onStd"`, body: error })
+				}
+			}
+
+			/* Cierre de la ejecución. Se garantiza que ocurra una sola vez (por "close" o por un fallo al lanzar el proceso) */
+			let ended = false
+			const end = (code: number, error: boolean) => {
+				if (ended) return
+				ended = true
+
 				if (task.status == PTaskStatuses.RUNNING) {
 					finishTask(task)
 					pTaskExecutor.log.info({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} finalizada (Exitcode ${code})` })
@@ -164,26 +180,30 @@ const run = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, typeOfExecution: P
 
 				const stopping = task.stopping
 				try {
-					pTaskExecutor.onAfterExecute?.({ task, type: typeOfExecution, code, error: code != 0, killed: !!stopping })
+					pTaskExecutor.onAfterExecute?.({ task, type: typeOfExecution, code, error, killed: !!stopping })
 				} catch (error) {
 					pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} dio error en el evento "onAfterExecute"`, body: error })
 				}
 				stopping?.resolve(true)
-			})
+			}
+
+			process.on('close', (code) => end(code, code != 0))
 
 			process.on('error', (error) => {
-				pTaskExecutor.onStd?.({ task, type: PStdType.ERROR, data: error.message + '\n' + error.stack })
-				finishTask(task)
-				pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} finalizada con error`, body: error })
+				emitStd(PStdType.ERROR, error.message + '\n' + error.stack)
+				pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} dio error`, body: error })
+
+				/* Sin pid el proceso nunca se lanzó (ej. ENOENT) y no hay garantía de que llegue el evento "close" */
+				if (process.pid == null) end(1, true)
 			})
 
-			process.stdout.on('data', (data) => {
-				pTaskExecutor.onStd?.({ task, type: PStdType.OUT, data: data.toString().trim() })
-			})
-
-			process.stderr.on('data', (data) => {
-				pTaskExecutor.onStd?.({ task, type: PStdType.ERROR, data: data.toString().trim() })
-			})
+			/* readline entrega la salida línea por línea (un chunk puede traer varias líneas, o cortar una a la mitad) */
+			for (const [stream, type] of [[process.stdout, PStdType.OUT], [process.stderr, PStdType.ERROR]] as const) {
+				readline.createInterface({ input: stream, crlfDelay: Infinity }).on('line', (line) => {
+					line = line.trimEnd()
+					if (line) emitStd(type, line)
+				})
+			}
 		} else {
 			const command = task.command
 
@@ -291,55 +311,73 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 
 	pTaskExecutor.log.info({ label: 'TASK-EXECUTOR', description: 'Revisando tareas a ejecutar' })
 	for (const task of Object.values(pTaskExecutor.tasks)) {
-		if (task.status == PTaskStatuses.RUNNING || !task.compiledSchedules.length) continue
+		/* Un error con una tarea no debe impedir la revisión de las demás ni tumbar el proceso */
+		try {
+			checkTask(pTaskExecutor, task, tick)
+		} catch (error) {
+			pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Error al revisar la tarea ${task.id}`, body: error })
+		}
+	}
+}
 
-		let success = false
-		for (const schedule of task.compiledSchedules) {
-			/* Se verifica la vigencia de la programación */
-			const startDateValue = schedule.validity?.startDate
-			if (startDateValue) {
-				const startDate = new PDate(startDateValue)
-				if (startDate.isInvalidDate || startDate.timestamp > tick.timestamp) continue
-			}
-			const endDateValue = schedule.validity?.endDate
-			if (endDateValue) {
-				const endDate = new PDate(endDateValue)
-				if (endDate.isInvalidDate || endDate.timestamp < tick.timestamp) continue
-			}
+/** Evalúa si la tarea debe ejecutarse en el minuto `tick` y, de ser así, la ejecuta */
+const checkTask = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, tick: PDate) => {
+	if (!task.compiledSchedules.length) return
 
-			/* Se valida si se encuentra dentro del mes y días indicados */
-			if (schedule.months?.length && !schedule.months.includes(tick.month)) continue
-			if (schedule.days?.length && !schedule.days.includes(tick.day)) continue
-			if (schedule.weekDays?.length && !schedule.weekDays.includes(tick.weekDay)) continue
-
-			if ('every' in schedule && schedule.every) {
-				/* Ejecución del programa a cada cantidad de minutos */
-
-				/* Se definen las horas de inicio y fin y se valida si se encuentra en el rango */
-				const startTime = tick.clone().setClockTime(schedule.startTime ?? '00:00:00')
-				if (startTime.isInvalidDate || tick.timestamp < startTime.timestamp) continue
-
-				const endTime = startTime.clone().clearClockTime()
-				if (schedule.endTime) {
-					endTime.setClockTime(schedule.endTime)
-				} else {
-					endTime.addDay(1)
-				}
-				if (endTime.isInvalidDate || tick.timestamp > endTime.timestamp) continue
-
-				/* Verifica si, de acuerdo a la cantidad indicada en every, la tarea se debe ejecutar */
-				if (tick.minutesDifference(startTime, { integerOnly: true }) % schedule.every != 0) continue
-			} else if (('minutes' in schedule && schedule.minutes?.length) || ('hours' in schedule && schedule.hours?.length)) {
-				if (schedule.hours?.length && !schedule.hours.includes(tick.hour)) continue
-				if (schedule.minutes?.length && !schedule.minutes.includes(tick.minute)) continue
-			} else {
-				continue
-			}
-			success = true
+	let success = false
+	for (const schedule of task.compiledSchedules) {
+		/* Se verifica la vigencia de la programación */
+		const startDateValue = schedule.validity?.startDate
+		if (startDateValue) {
+			const startDate = new PDate(startDateValue)
+			if (startDate.isInvalidDate || startDate.timestamp > tick.timestamp) continue
+		}
+		const endDateValue = schedule.validity?.endDate
+		if (endDateValue) {
+			const endDate = new PDate(endDateValue)
+			if (endDate.isInvalidDate || endDate.timestamp < tick.timestamp) continue
 		}
 
-		if (success) run(pTaskExecutor, task, PTypeOfExecution.AUTOMATIC)
+		/* Se valida si se encuentra dentro del mes y días indicados */
+		if (schedule.months?.length && !schedule.months.includes(tick.month)) continue
+		if (schedule.days?.length && !schedule.days.includes(tick.day)) continue
+		if (schedule.weekDays?.length && !schedule.weekDays.includes(tick.weekDay)) continue
+
+		if ('every' in schedule && schedule.every) {
+			/* Ejecución del programa a cada cantidad de minutos */
+
+			/* Se definen las horas de inicio y fin y se valida si se encuentra en el rango */
+			const startTime = tick.clone().setClockTime(schedule.startTime ?? '00:00:00')
+			if (startTime.isInvalidDate || tick.timestamp < startTime.timestamp) continue
+
+			const endTime = startTime.clone().clearClockTime()
+			if (schedule.endTime) {
+				endTime.setClockTime(schedule.endTime)
+			} else {
+				endTime.addDay(1)
+			}
+			if (endTime.isInvalidDate || tick.timestamp > endTime.timestamp) continue
+
+			/* Verifica si, de acuerdo a la cantidad indicada en every, la tarea se debe ejecutar */
+			if (tick.minutesDifference(startTime, { integerOnly: true }) % schedule.every != 0) continue
+		} else if (('minutes' in schedule && schedule.minutes?.length) || ('hours' in schedule && schedule.hours?.length)) {
+			if (schedule.hours?.length && !schedule.hours.includes(tick.hour)) continue
+			if (schedule.minutes?.length && !schedule.minutes.includes(tick.minute)) continue
+		} else {
+			continue
+		}
+		success = true
 	}
+
+	if (!success) return
+
+	/* Si la ejecución anterior sigue en curso se omite, y se deja constancia */
+	if (task.status == PTaskStatuses.RUNNING) {
+		pTaskExecutor.log.warning({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} omitida: la ejecución anterior sigue en curso` })
+		return
+	}
+
+	run(pTaskExecutor, task, PTypeOfExecution.AUTOMATIC)
 }
 
 export class PTaskExecutor {
@@ -420,8 +458,24 @@ export class PTaskExecutor {
 		return true
 	}
 
+	/**
+	 * Elimina una tarea. Si es un comando en ejecución, se detiene (sin esperar a que termine). Las tareas de tipo
+	 * función no se pueden interrumpir: terminan su ejecución actual, pero ya no se vuelven a programar.
+	 */
 	removeTask(id: string) {
-		if (!this.tasks[id]) return false
+		const task = this.tasks[id]
+		if (!task) return false
+
+		if (task.status == PTaskStatuses.RUNNING) {
+			if (task.process?.pid) {
+				this.stopTask(id).catch(error => {
+					this.log.error({ label: 'TASK-EXECUTOR', description: `No se pudo detener la tarea ${id} al eliminarla`, body: error })
+				})
+			} else {
+				this.log.warning({ label: 'TASK-EXECUTOR', description: `Tarea ${id} eliminada mientras se ejecuta; su ejecución actual no se puede interrumpir` })
+			}
+		}
+
 		delete this.tasks[id]
 		return true
 	}

@@ -58,13 +58,13 @@ Referencias a código: [src/index.ts](../src/index.ts).
 
 ## 2. Robustez
 
-- [ ] **2.1 Excepciones sin capturar:** `onInterval` no tiene `try/catch`; `onStd` se invoca en eventos de stream sin protección (`onAfterExecute` sí la tiene). Un error tumba el proceso.
+- [x] **2.1 Excepciones sin capturar:** `onInterval` no tenía `try/catch` y `onStd` se invocaba sin protección en eventos de stream. **Resuelto:** la revisión de cada tarea (`checkTask`) va en su propio `try/catch` (un error en una tarea se loguea y no impide revisar las demás ni tumba el proceso), y `onStd` pasa por `emitStd`, que captura y loguea los errores del manejador.
 - [x] **2.2 `killMethods` global al módulo:** eliminado al resolver el 1.5; el estado de detención ahora es `task.stopping`, por tarea (excluido de `toJSON`).
-- [ ] **2.3 `duration` nunca se calcula**, aunque existe en `PTaskSystem`.
-- [ ] **2.4 `removeTask` no detiene** una tarea en ejecución.
-- [ ] **2.5 Chunks de stdout/stderr tratados como líneas completas:** pueden traer varias líneas, cortar una a la mitad o partir un carácter multibyte. Usar `readline` o `StringDecoder`.
-- [ ] **2.6 Solapamiento silencioso:** si la tarea sigue corriendo cuando le toca de nuevo, se omite sin rastro. Añadir `log.warning`.
-- [ ] **2.7 Fallo de `spawn` (ej. ENOENT):** puede que no se dispare `onAfterExecute`, porque solo se llama desde `close`.
+- [x] **2.3 `duration` nunca se calculaba.** **Resuelto:** `finishTask` la calcula en milisegundos (`runningEnd - runningStart`).
+- [x] **2.4 `removeTask` no detenía** una tarea en ejecución. **Resuelto:** si es un comando en ejecución se detiene con `stopTask` (sin esperar el resultado, `removeTask` sigue siendo síncrono y `onAfterExecute` llega con `killed: true`). Una tarea de tipo función no se puede interrumpir: termina su ejecución actual, se loguea un aviso y no se vuelve a programar (la cancelación real llegará con `AbortSignal`, punto 5.3).
+- [x] **2.5 Chunks de stdout/stderr tratados como líneas completas.** **Resuelto:** la salida se lee con `readline` y `onStd` se llama **una vez por línea** (antes, una vez por chunk, con posibles varias líneas o líneas cortadas). **Cambio de comportamiento:** se omiten las líneas vacías y solo se recorta el final de cada línea (antes se recortaba también el inicio del chunk, ahora se conserva la sangría). La última línea sin salto final se emite al cerrarse el flujo. Verificado con un carácter multibyte partido entre dos chunks.
+- [x] **2.6 Solapamiento silencioso.** **Resuelto:** si a la tarea le toca ejecutarse y la ejecución anterior sigue en curso, se loguea un `warning` ("omitida: la ejecución anterior sigue en curso"). Solo avisa cuando el schedule coincide con ese minuto (no cada minuto mientras corre).
+- [x] **2.7 Fallo de `spawn` (ej. ENOENT).** En este entorno (cross-spawn en Windows) el evento `close(1)` sí llega tras el `error`, así que el riesgo era sobre todo teórico. **Resuelto igualmente:** el cierre pasa por una función `end` idempotente; si el proceso nunca se lanzó (sin `pid`) se cierra desde el evento `error`, y `onAfterExecute` se dispara exactamente una vez. Verificado con un ejecutable inexistente.
 
 ---
 
