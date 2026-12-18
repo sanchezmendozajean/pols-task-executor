@@ -35,12 +35,13 @@ Referencias a código: [src/index.ts](../src/index.ts).
   - **Decidido (se deja como está):** `endDate` es un instante exacto. Una `endDate` solo con fecha (`'2030-12-31'`) equivale a las 00:00, por lo que ese día no se ejecuta. Para incluirlo hay que indicar la hora (`'2030-12-31 23:59'`).
   - Verificado: `startDate` futura y `endDate` pasada se omiten; vigente y sin `validity` se ejecutan.
 
-- [ ] **1.5 `stopTask` en Linux/macOS no mata el proceso** ([index.ts:332](../src/index.ts#L332))
-  `pkill -TERM -P pid` mata hijos, no el proceso mismo.
-  - Si se lanza `node script.js` directo, sigue vivo y la promesa nunca resuelve.
-  - No hay timeout si `taskkill` falla.
-  - Llamar a `stopTask` dos veces deja la primera promesa colgada.
-  - **Alternativas:** `detached: true` + `process.kill(-pid)`, o `tree-kill`. Añadir timeout y reutilizar la promesa pendiente.
+- [x] **1.5 `stopTask` en Linux/macOS no mata el proceso** ([index.ts:437](../src/index.ts#L437))
+  `pkill -TERM -P pid` mataba hijos, no el proceso mismo; sin timeout; una segunda llamada dejaba la primera promesa colgada.
+  - **Resuelto:** `killTree` termina el proceso **y todos sus descendientes**. Windows: `taskkill /F /T` (con respaldo `process.kill` si `taskkill` falla). Linux/macOS: se listan los descendientes con `pgrep -P` (recursivo, antes de enviar la señal) y se envía la señal a todos. Sin dependencias nuevas y sin `detached` (no cambia qué pasa con los hijos si el ejecutor muere).
+  - `stopTask(id, { gracePeriod = 5000 })`: en Linux/macOS envía SIGTERM, a los `gracePeriod` ms SIGKILL, y a otros `gracePeriod` ms resuelve `false` (y loguea el error). En Windows el cierre es forzado y resuelve `false` si no termina en `gracePeriod`.
+  - Una segunda llamada mientras hay una detención en curso espera el mismo resultado (`task.stopping`).
+  - **Verificado en Windows** (proceso con nieto: ambos mueren, `killed: true`, se puede volver a ejecutar y detener). **Linux/macOS probado solo simulando la plataforma** (`os.platform` → `linux` y un `pgrep` de prueba sobre Windows), incluido el escalado SIGTERM → SIGKILL. Conviene una prueba real en Linux/macOS.
+  - Requiere `pgrep` en el sistema (viene con procps en Linux y en macOS). Si no existe, solo se mata el proceso principal.
 
 - [x] **1.6 `stop()` usa `clearInterval` sobre un `setTimeout`** ([index.ts:336](../src/index.ts#L336))
   Funcionaba en Node pero el tipo de `idTimer` era incorrecto. Además, `start()` dos veces creaba dos timers y duplicaba ejecuciones.
@@ -48,16 +49,17 @@ Referencias a código: [src/index.ts](../src/index.ts).
   - `start()` y `stop()` ahora devuelven `boolean` (`false` si no hubo cambio). `stop()` loguea "Sistema detenido".
   - Verificado: dos `start()` seguidos dejan un solo timer; dos `stop()` seguidos no fallan; se puede reiniciar.
 
-- [ ] **1.7 Código muerto en `startTime > endTime`** ([index.ts:224](../src/index.ts#L224))
-  Llega después de los `continue` que ya filtran esos casos, así que el error nunca se loguea. Tampoco se soportan rangos nocturnos (22:00 → 06:00).
-  - **Corrección:** validar al registrar la tarea; decidir si se soportan rangos nocturnos.
+- [x] **1.7 Código muerto en `startTime > endTime`** ([index.ts:247](../src/index.ts#L247))
+  El chequeo llegaba después de los `continue` que ya filtraban esos casos, así que el error nunca se logueaba.
+  - **Resuelto:** se elimina el código muerto y la validación pasa a `compileSchedules` (al registrar): `startTime` posterior a `endTime` lanza un error en `set()`; `startTime` igual a `endTime` es válido (un solo minuto); una hora inválida también lanza.
+  - **Decidido:** los rangos que cruzan la medianoche (22:00 → 06:00) **no se soportan**; el mensaje de error indica dividirlos en dos programaciones (`startTime: '22:00'` y `startTime: '00:00', endTime: '06:00'`). Nota: con `every` la cuadrícula se calcula desde `startTime` de cada programación, así que el segundo tramo arranca alineado a las 00:00.
 
 ---
 
 ## 2. Robustez
 
 - [ ] **2.1 Excepciones sin capturar:** `onInterval` no tiene `try/catch`; `onStd` se invoca en eventos de stream sin protección (`onAfterExecute` sí la tiene). Un error tumba el proceso.
-- [ ] **2.2 `killMethods` global al módulo** ([index.ts:84](../src/index.ts#L84)): indexado por `task.id`, dos instancias de `PTaskExecutor` se pisan. Moverlo a un campo por tarea.
+- [x] **2.2 `killMethods` global al módulo:** eliminado al resolver el 1.5; el estado de detención ahora es `task.stopping`, por tarea (excluido de `toJSON`).
 - [ ] **2.3 `duration` nunca se calcula**, aunque existe en `PTaskSystem`.
 - [ ] **2.4 `removeTask` no detiene** una tarea en ejecución.
 - [ ] **2.5 Chunks de stdout/stderr tratados como líneas completas:** pueden traer varias líneas, cortar una a la mitad o partir un carácter multibyte. Usar `readline` o `StringDecoder`.

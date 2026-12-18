@@ -1,5 +1,5 @@
 import { rules, PRules } from 'pols-validator'
-import { spawn } from 'cross-spawn'
+import { spawn, sync as spawnSync } from 'cross-spawn'
 import * as crypto from 'crypto'
 import * as shellQuote from 'shell-quote'
 import { PLogger, PLoggerLogParams } from 'pols-logger'
@@ -53,12 +53,15 @@ export class PTaskSystem {
 	runningEnd?: PDate
 	duration?: number
 	process?: ReturnType<typeof spawn>
+	/** Solicitud de detención en curso (ver `PTaskExecutor.stopTask`) */
+	stopping?: { promise: Promise<boolean>, resolve: (stopped: boolean) => void }
 
 	toJSON() {
 		return {
 			...this,
 			compiledSchedules: undefined,
-			process: undefined
+			process: undefined,
+			stopping: undefined
 		}
 	}
 }
@@ -90,7 +93,31 @@ const finishTask = (task: PTaskSystem) => {
 	task.runningEnd = new PDate
 }
 
-const killMethods: Record<string, () => void> = {}
+/** Procesos descendientes de `pid` (los más profundos primero), usando `pgrep`. Solo para Linux/macOS */
+const getDescendants = (pid: number): number[] => {
+	const output = spawnSync('pgrep', ['-P', pid.toString()], { encoding: 'utf8' }).stdout
+	const children = (output ?? '').toString().split(/\s+/).map(Number).filter(Number.isInteger).filter(Boolean)
+	return children.flatMap(child => [...getDescendants(child), child])
+}
+
+/**
+ * Termina un proceso junto con todos sus descendientes (el comando puede lanzar a su vez otros procesos).
+ * - Windows: `taskkill /F /T` (siempre forzado, no existe una señal equivalente a SIGTERM para procesos de consola).
+ * - Linux/macOS: se toma la lista de descendientes antes de enviar la señal (al morir el padre los hijos quedarían
+ *   huérfanos y no se podrían encontrar) y se envía la señal a todos.
+ */
+const killTree = (pid: number, signal: NodeJS.Signals) => {
+	if (os.platform() == 'win32') {
+		const killer = spawn('taskkill', ['/F', '/T', '/PID', pid.toString()], { stdio: 'ignore' })
+		killer.on('error', () => {
+			try { process.kill(pid) } catch { /* el proceso ya terminó */ }
+		})
+		return
+	}
+	for (const target of [...getDescendants(pid), pid]) {
+		try { process.kill(target, signal) } catch { /* el proceso ya terminó */ }
+	}
+}
 
 /**
  * Convierte un comando en ejecutable + argumentos. Las variables ($VAR) se expanden con el entorno actual.
@@ -135,14 +162,13 @@ const run = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, typeOfExecution: P
 					pTaskExecutor.log.info({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} finalizada (Exitcode ${code})` })
 				}
 
-				const killMethod = killMethods[task.id]
+				const stopping = task.stopping
 				try {
-					pTaskExecutor.onAfterExecute?.({ task, type: typeOfExecution, code, error: code != 0, killed: !!killMethod })
+					pTaskExecutor.onAfterExecute?.({ task, type: typeOfExecution, code, error: code != 0, killed: !!stopping })
 				} catch (error) {
 					pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} dio error en el evento "onAfterExecute"`, body: error })
 				}
-				killMethod?.()
-				delete killMethods[task.id]
+				stopping?.resolve(true)
 			})
 
 			process.on('error', (error) => {
@@ -218,7 +244,22 @@ const compileSchedules = (id: string, schedule: PTaskDeclaration['schedule']): P
 		if (validationResult.error == true) {
 			throw new Error(`La propiedad 'schedule' del elemento '${i}' (ID ${id}) no tiene un formato de programación correcta: ${validationResult.messages}`)
 		}
-		compiled.push(validationResult.sanitized)
+		const sanitized = validationResult.sanitized
+
+		/* El rango horario de "every" no puede cruzar la medianoche (se debe dividir en dos programaciones) */
+		if ('every' in sanitized && sanitized.every && sanitized.endTime) {
+			const reference = new PDate
+			const start = reference.clone().setClockTime(sanitized.startTime ?? '00:00:00')
+			const end = reference.clone().setClockTime(sanitized.endTime)
+			if (start.isInvalidDate || end.isInvalidDate) {
+				throw new Error(`Las propiedades 'startTime' y 'endTime' del elemento '${i}' (ID ${id}) no tienen un formato de hora válido`)
+			}
+			if (start.timestamp > end.timestamp) {
+				throw new Error(`La propiedad 'startTime' del elemento '${i}' (ID ${id}) no puede ser posterior a 'endTime'. Los rangos que cruzan la medianoche no están soportados, divídalos en dos programaciones`)
+			}
+		}
+
+		compiled.push(sanitized)
 	}
 	return compiled
 }
@@ -253,7 +294,7 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 		if (task.status == PTaskStatuses.RUNNING || !task.compiledSchedules.length) continue
 
 		let success = false
-		for (const [i, schedule] of task.compiledSchedules.entries()) {
+		for (const schedule of task.compiledSchedules) {
 			/* Se verifica la vigencia de la programación */
 			const startDateValue = schedule.validity?.startDate
 			if (startDateValue) {
@@ -285,11 +326,6 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 					endTime.addDay(1)
 				}
 				if (endTime.isInvalidDate || tick.timestamp > endTime.timestamp) continue
-
-				if (startTime.timestamp > endTime.timestamp) {
-					pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `La propiedad 'startTime' del elemento '${i}' no puede ser posterior a 'endTime'` })
-					continue
-				}
 
 				/* Verifica si, de acuerdo a la cantidad indicada en every, la tarea se debe ejecutar */
 				if (tick.minutesDifference(startTime, { integerOnly: true }) % schedule.every != 0) continue
@@ -398,26 +434,58 @@ export class PTaskExecutor {
 		return true
 	}
 
-	stopTask(id: string): Promise<boolean> {
-		return new Promise((resolve) => {
-			const task = this.tasks[id]
-			if (!task) throw new Error(`No existe tarea con id "${id}"`)
-			if (task.status == PTaskStatuses.RUNNING && task.process?.pid) {
-				killMethods[id] = () => {
-					resolve(true)
-				}
-				switch (os.platform()) {
-					case 'win32':
-						spawn('taskkill', ['/F', '/T', '/PID', task.process.pid.toString()])
-						break
-					default:
-						spawn('pkill', ['-TERM', '-P', task.process.pid.toString()])
-						break
-				}
-			} else {
-				resolve(false)
+	/**
+	 * Detiene una tarea en ejecución (el proceso y todos sus descendientes). Solo aplica a tareas de tipo comando.
+	 *
+	 * Resuelve `true` cuando el proceso terminó, y `false` si la tarea no estaba en ejecución, no es un comando, o
+	 * no terminó dentro del tiempo esperado. Si ya hay una detención en curso, la nueva llamada espera ese mismo resultado.
+	 *
+	 * En Linux/macOS primero se envía SIGTERM y, si el proceso sigue vivo pasado `gracePeriod` (ms, 5000 por defecto),
+	 * SIGKILL. Si pasado otro `gracePeriod` sigue sin terminar, se resuelve `false`. En Windows el cierre es siempre
+	 * forzado y se resuelve `false` si no termina en `gracePeriod`.
+	 */
+	async stopTask(id: string, { gracePeriod = 5000 }: { gracePeriod?: number } = {}): Promise<boolean> {
+		const task = this.tasks[id]
+		if (!task) throw new Error(`No existe tarea con id "${id}"`)
+		if (task.status != PTaskStatuses.RUNNING || !task.process?.pid) return false
+		if (task.stopping) return task.stopping.promise
+
+		const pid = task.process.pid
+		const timers: ReturnType<typeof setTimeout>[] = []
+
+		const stopping: PTaskSystem['stopping'] = {
+			promise: null,
+			resolve: null
+		}
+		stopping.promise = new Promise<boolean>(resolve => {
+			stopping.resolve = (stopped) => {
+				timers.forEach(clearTimeout)
+				if (task.stopping === stopping) task.stopping = null
+				resolve(stopped)
 			}
 		})
+		task.stopping = stopping
+
+		/* Plazo final: si el proceso no termina (el evento "close" resuelve la promesa antes) se da por fallida la detención */
+		const giveUp = () => timers.push(setTimeout(() => {
+			this.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} no pudo ser detenida` })
+			stopping.resolve(false)
+		}, gracePeriod))
+
+		killTree(pid, 'SIGTERM')
+
+		if (os.platform() == 'win32') {
+			/* taskkill ya es forzado, no hay una segunda etapa */
+			giveUp()
+		} else {
+			timers.push(setTimeout(() => {
+				this.log.warning({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} no terminó tras ${gracePeriod} ms, se fuerza su cierre` })
+				killTree(pid, 'SIGKILL')
+				giveUp()
+			}, gracePeriod))
+		}
+
+		return stopping.promise
 	}
 
 	get log() {
