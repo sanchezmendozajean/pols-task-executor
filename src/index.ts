@@ -46,6 +46,8 @@ export class PTaskSystem {
 	command: PCommand
 	workPath?: string
 	shell?: boolean
+	/** Programación ya validada y normalizada (se calcula en `set`) */
+	compiledSchedules: PSchedule[] = []
 	status: PTaskStatuses
 	runningStart?: PDate
 	runningEnd?: PDate
@@ -55,6 +57,7 @@ export class PTaskSystem {
 	toJSON() {
 		return {
 			...this,
+			compiledSchedules: undefined,
 			process: undefined
 		}
 	}
@@ -186,6 +189,40 @@ const run = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, typeOfExecution: P
 	}
 }
 
+/**
+ * Valida y normaliza la programación de una tarea. Se ejecuta una sola vez, al registrar la tarea (no en cada minuto).
+ * Lanza un error si algún elemento tiene un formato incorrecto.
+ */
+const compileSchedules = (id: string, schedule: PTaskDeclaration['schedule']): PSchedule[] => {
+	if (!schedule) return []
+	const schedules = schedule instanceof Array ? schedule : [schedule]
+
+	const compiled: PSchedule[] = []
+	for (const [i, item] of schedules.entries()) {
+		if (!item) continue
+
+		const validationResult = rules({ label: 'schedule', required: true }).isObject({
+			validity: rules().isObject({
+				startDate: rules().isDateTime(),
+				endDate: rules().isDateTime(),
+			}),
+			weekDays: rules().isArray(i => rules({ label: `Elemento ${i}` }).floor().isGte(0).isLte(6)),
+			days: rules().isArray(i => rules({ label: `Elemento ${i}` }).floor().isGte(1).isLte(31)),
+			months: rules().isArray(i => rules({ label: `Elemento ${i}` }).floor().isGte(1).isLte(12)),
+			minutes: rules().isArray(i => rules({ label: `Elemento ${i}` }).floor().isGte(0).isLte(59)),
+			hours: rules().isArray(i => rules({ label: `Elemento ${i}` }).floor().isGte(0).isLte(23)),
+			every: rules().floor().isGt(0),
+			startTime: rules().isTime(),
+			endTime: rules().isTime(),
+		}).validate<PSchedule>(item)
+		if (validationResult.error == true) {
+			throw new Error(`La propiedad 'schedule' del elemento '${i}' (ID ${id}) no tiene un formato de programación correcta: ${validationResult.messages}`)
+		}
+		compiled.push(validationResult.sanitized)
+	}
+	return compiled
+}
+
 const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 	const now = new PDate
 
@@ -199,59 +236,47 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 
 	if (!execute) return
 
+	/*
+	 * Minuto que se está evaluando: el instante actual sin segundos ni milisegundos (el temporizador despierta en el
+	 * segundo 00.5, ese medio segundo es solo un margen de seguridad y no debe participar en las comparaciones).
+	 */
+	const tick = now.clone()
+	tick.second = 0
+	tick.millisecond = 0
+
+	/* Evita evaluar dos veces el mismo minuto (por ejemplo si el reloj del sistema se atrasa) */
+	if (pTaskExecutor.lastTick != null && tick.timestamp <= pTaskExecutor.lastTick) return
+	pTaskExecutor.lastTick = tick.timestamp
+
 	pTaskExecutor.log.info({ label: 'TASK-EXECUTOR', description: 'Revisando tareas a ejecutar' })
 	for (const task of Object.values(pTaskExecutor.tasks)) {
-		if (task.status == PTaskStatuses.RUNNING || !task.schedule) continue
-		const schedules = task.schedule instanceof Array ? task.schedule : [task.schedule]
-		if (!schedules.length) continue
+		if (task.status == PTaskStatuses.RUNNING || !task.compiledSchedules.length) continue
 
 		let success = false
-		for (let [i, schedule] of schedules.entries()) {
-			if (!schedule) continue
-
-			const validationResult = rules({ label: 'schedule', required: true }).isObject({
-				validity: rules().isObject({
-					startDate: rules().isDateTime(),
-					endDate: rules().isDateTime(),
-				}),
-				weekDays: rules().isArray(i => rules({ label: `Elemento ${i}` }).floor().isGte(0).isLte(6)),
-				days: rules().isArray(i => rules({ label: `Elemento ${i}` }).floor().isGte(1).isLte(31)),
-				months: rules().isArray(i => rules({ label: `Elemento ${i}` }).floor().isGte(1).isLte(12)),
-				minutes: rules().isArray(i => rules({ label: `Elemento ${i}` }).floor().isGte(0).isLte(59)),
-				hours: rules().isArray(i => rules({ label: `Elemento ${i}` }).floor().isGte(0).isLte(23)),
-				every: rules().floor().isGt(0),
-				startTime: rules().isTime(),
-				endTime: rules().isTime(),
-			}).validate<PSchedule>(schedule)
-			if (validationResult.error == true) {
-				pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `La propiedad 'schedule' del elemento '${i}' (ID ${task.id}) no tiene un formato de programación correcta: ${validationResult.messages}`, body: validationResult.messages })
-				continue
-			}
-			schedule = validationResult.sanitized
-
+		for (const [i, schedule] of task.compiledSchedules.entries()) {
 			/* Se verifica la vigencia de la programación */
 			const startDateValue = schedule.validity?.startDate
 			if (startDateValue) {
 				const startDate = new PDate(startDateValue)
-				if (startDate.isInvalidDate || startDate.timestamp > now.timestamp) continue
+				if (startDate.isInvalidDate || startDate.timestamp > tick.timestamp) continue
 			}
 			const endDateValue = schedule.validity?.endDate
 			if (endDateValue) {
 				const endDate = new PDate(endDateValue)
-				if (endDate.isInvalidDate || endDate.timestamp < now.timestamp) continue
+				if (endDate.isInvalidDate || endDate.timestamp < tick.timestamp) continue
 			}
 
 			/* Se valida si se encuentra dentro del mes y días indicados */
-			if (schedule.months?.length && !schedule.months.includes(now.month)) continue
-			if (schedule.days?.length && !schedule.days.includes(now.day)) continue
-			if (schedule.weekDays?.length && !schedule.weekDays.includes(now.weekDay)) continue
+			if (schedule.months?.length && !schedule.months.includes(tick.month)) continue
+			if (schedule.days?.length && !schedule.days.includes(tick.day)) continue
+			if (schedule.weekDays?.length && !schedule.weekDays.includes(tick.weekDay)) continue
 
 			if ('every' in schedule && schedule.every) {
 				/* Ejecución del programa a cada cantidad de minutos */
 
 				/* Se definen las horas de inicio y fin y se valida si se encuentra en el rango */
-				const startTime = new PDate().setClockTime(schedule.startTime ?? '00:00:00')
-				if (startTime.isInvalidDate || now.timestamp < startTime.timestamp) continue
+				const startTime = tick.clone().setClockTime(schedule.startTime ?? '00:00:00')
+				if (startTime.isInvalidDate || tick.timestamp < startTime.timestamp) continue
 
 				const endTime = startTime.clone().clearClockTime()
 				if (schedule.endTime) {
@@ -259,7 +284,7 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 				} else {
 					endTime.addDay(1)
 				}
-				if (endTime.isInvalidDate || now.timestamp > endTime.timestamp) continue
+				if (endTime.isInvalidDate || tick.timestamp > endTime.timestamp) continue
 
 				if (startTime.timestamp > endTime.timestamp) {
 					pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `La propiedad 'startTime' del elemento '${i}' no puede ser posterior a 'endTime'` })
@@ -267,10 +292,10 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 				}
 
 				/* Verifica si, de acuerdo a la cantidad indicada en every, la tarea se debe ejecutar */
-				if (now.minutesDifference(startTime, { integerOnly: true }) % schedule.every != 0) continue
+				if (tick.minutesDifference(startTime, { integerOnly: true }) % schedule.every != 0) continue
 			} else if (('minutes' in schedule && schedule.minutes?.length) || ('hours' in schedule && schedule.hours?.length)) {
-				if (schedule.hours?.length && !schedule.hours.includes(now.hour)) continue
-				if (schedule.minutes?.length && !schedule.minutes.includes(now.minute)) continue
+				if (schedule.hours?.length && !schedule.hours.includes(tick.hour)) continue
+				if (schedule.minutes?.length && !schedule.minutes.includes(tick.minute)) continue
 			} else {
 				continue
 			}
@@ -283,6 +308,8 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 
 export class PTaskExecutor {
 	idTimer: ReturnType<typeof setTimeout>
+	/** Timestamp del último minuto evaluado */
+	lastTick?: number
 	tasks: Record<string, PTaskSystem> = {}
 	logger?: PLogger
 
@@ -299,15 +326,22 @@ export class PTaskExecutor {
 	onStd?({ task, type, data }: { task: PTaskSystem, type: PStdType, data: string }): void
 
 	constructor(params?: PTaskParams) {
-		if (params?.tasks?.length) this.set(...params.tasks)
 		this.logger = params?.logger
+		if (params?.tasks?.length) this.set(...params.tasks)
 	}
 
+	/**
+	 * Registra o actualiza tareas. Valida la programación de todas antes de aplicar cambios: si alguna es inválida
+	 * lanza un error y no se registra ninguna de las recibidas.
+	 */
 	set(...taskDeclarations: PTaskDeclaration[]) {
-		const ids: string[] = []
-		for (const taskDeclaration of taskDeclarations) {
+		const prepared = taskDeclarations.map(taskDeclaration => {
 			const id = taskDeclaration.id ?? crypto.randomUUID()
+			return { id, taskDeclaration, compiledSchedules: compileSchedules(id, taskDeclaration.schedule) }
+		})
 
+		const ids: string[] = []
+		for (const { id, taskDeclaration, compiledSchedules } of prepared) {
 			const isNew = !this.tasks[id]
 
 			const task = this.tasks[id] ?? new PTaskSystem
@@ -319,6 +353,7 @@ export class PTaskExecutor {
 			task.workPath = taskDeclaration.workPath
 			task.shell = taskDeclaration.shell
 			task.schedule = taskDeclaration.schedule
+			task.compiledSchedules = compiledSchedules
 
 			this.tasks[id] = task
 
