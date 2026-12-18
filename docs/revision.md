@@ -68,8 +68,13 @@ Referencias a código: [src/index.ts](../src/index.ts).
 
 ## 3. Precisión y optimización
 
-- [ ] **3.1 Validar una sola vez en `set()`** ([index.ts:172](../src/index.ts#L172)): hoy se construyen los `rules()` cada minuto, por tarea y por schedule. Guardar el schedule normalizado y fallar rápido; evita repetir el mismo log de error cada minuto.
-- [ ] **3.2 Tick truncado al minuto:** evaluar todo contra un `tick` sin segundos/ms (hoy `now` llega con `:00.5`). Guardar el último minuto evaluado para no duplicar ejecuciones si el reloj retrocede (NTP, DST).
+- [x] **3.1 Validar una sola vez en `set()`** ([index.ts:189](../src/index.ts#L189)): antes se construían los `rules()` cada minuto, por tarea y por schedule.
+  - **Resuelto:** la programación se valida y normaliza al registrar la tarea (`compileSchedules`) y se guarda en `task.compiledSchedules` (excluido de `toJSON`).
+  - **Cambio de comportamiento:** un schedule inválido ahora **lanza un error en `set()`** (y por tanto en el constructor) en lugar de loguearse cada minuto. `set()` es atómico: valida todas las tareas recibidas antes de registrar ninguna.
+  - El constructor ahora asigna `logger` antes de llamar a `set()`.
+- [x] **3.2 Tick truncado al minuto** ([index.ts:243](../src/index.ts#L243)): todas las comparaciones usan `tick` (instante actual con segundos y ms en 0), no `now` (que llega con `:00.5`).
+  - `lastTick` guarda el último minuto evaluado: si el reloj retrocede o el temporizador dispara dos veces en el mismo minuto, no se vuelve a evaluar.
+  - Verificado con reloj simulado: `every` 7 y 5 con rango horario, `hours/minutes`, arreglos de schedules, tick repetido y tick atrasado.
 - [ ] **3.3 Offset de +500 ms** ([index.ts:152](../src/index.ts#L152)): seguro pero retrasa cada tarea 0,5 s. Con 20-50 ms bastaría una vez el tick esté truncado.
 - [ ] **3.4 Log ruidoso:** `log.info('Revisando tareas…')` cada minuto → pasar a `debug`. El getter `log` crea un objeto nuevo en cada acceso.
 - [ ] **3.5 Semántica de `days` + `weekDays`:** se combinan con AND; cron usa OR. Documentar o decidir.
