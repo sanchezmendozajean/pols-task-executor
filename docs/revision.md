@@ -42,9 +42,11 @@ Referencias a código: [src/index.ts](../src/index.ts).
   - Llamar a `stopTask` dos veces deja la primera promesa colgada.
   - **Alternativas:** `detached: true` + `process.kill(-pid)`, o `tree-kill`. Añadir timeout y reutilizar la promesa pendiente.
 
-- [ ] **1.6 `stop()` usa `clearInterval` sobre un `setTimeout`** ([index.ts:301](../src/index.ts#L301))
-  Funciona en Node pero el tipo de `idTimer` es incorrecto. Además, `start()` dos veces crea dos timers y duplica ejecuciones.
-  - **Corrección:** `clearTimeout`, tipar bien `idTimer`, guard en `start()`.
+- [x] **1.6 `stop()` usa `clearInterval` sobre un `setTimeout`** ([index.ts:336](../src/index.ts#L336))
+  Funcionaba en Node pero el tipo de `idTimer` era incorrecto. Además, `start()` dos veces creaba dos timers y duplicaba ejecuciones.
+  - **Resuelto:** `idTimer` tipado como `setTimeout`, `stop()` usa `clearTimeout`, y `start()` no hace nada si ya está en marcha.
+  - `start()` y `stop()` ahora devuelven `boolean` (`false` si no hubo cambio). `stop()` loguea "Sistema detenido".
+  - Verificado: dos `start()` seguidos dejan un solo timer; dos `stop()` seguidos no fallan; se puede reiniciar.
 
 - [ ] **1.7 Código muerto en `startTime > endTime`** ([index.ts:224](../src/index.ts#L224))
   Llega después de los `continue` que ya filtran esos casos, así que el error nunca se loguea. Tampoco se soportan rangos nocturnos (22:00 → 06:00).

@@ -282,7 +282,7 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 }
 
 export class PTaskExecutor {
-	idTimer: ReturnType<typeof setInterval>
+	idTimer: ReturnType<typeof setTimeout>
 	tasks: Record<string, PTaskSystem> = {}
 	logger?: PLogger
 
@@ -334,13 +334,19 @@ export class PTaskExecutor {
 	}
 
 	start() {
+		/* Evita crear un segundo temporizador (duplicaría las ejecuciones) */
+		if (this.idTimer != null) return false
 		this.log.system({ label: 'TASK-EXECUTOR', description: 'Sistema iniciado' })
 		onInterval(this, false)
+		return true
 	}
 
 	stop() {
-		clearInterval(this.idTimer)
+		if (this.idTimer == null) return false
+		clearTimeout(this.idTimer)
 		this.idTimer = null
+		this.log.system({ label: 'TASK-EXECUTOR', description: 'Sistema detenido' })
+		return true
 	}
 
 	removeTask(id: string) {
