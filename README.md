@@ -106,6 +106,22 @@ Puntos a tener en cuenta:
 - Una programación inválida lanza un error al registrar la tarea (`set()` o el constructor), no al ejecutarla. `set()` es atómico: si una tarea es inválida, no se registra ninguna de las recibidas.
 - Si una tarea sigue en ejecución cuando le toca de nuevo, esa ejecución se **omite** y se registra un aviso. Nunca hay dos ejecuciones simultáneas de la misma tarea.
 
+## Avisar de ejecuciones demasiado largas
+
+`expectedDuration` indica, en minutos (entero), cuánto debería durar como máximo una ejecución. Si se supera, se escribe un aviso en el log y otro **cada minuto** mientras siga en curso:
+
+```ts
+{ id: 'informe', schedule: { hours: [2], minutes: [0] }, command: 'node informe.js', expectedDuration: 5 }
+```
+
+```
+Tarea informe lleva 5 minutos en ejecución (duración esperada: 5)
+Tarea informe lleva 6 minutos en ejecución (duración esperada: 5)
+Tarea informe lleva 7 minutos en ejecución (duración esperada: 5)
+```
+
+Los avisos son de nivel `warning` y **solo informan**: no detienen la tarea, no la marcan como terminada ni permiten una segunda ejecución a la vez. Se cancelan solos cuando la ejecución termina, por cualquier motivo, y cada ejecución cuenta desde su propio inicio. Sirve para tareas de comando y de función. Un valor que no sea un entero mayor o igual a 1 lanza un error al registrar la tarea.
+
 ## Eventos
 
 ```ts

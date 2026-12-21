@@ -129,9 +129,10 @@ tasks: [{
 - [x] **5.2** Funciones síncronas y asíncronas; el valor devuelto se ignora.
 - [x] **5.3** Contexto `{ executor, task, type, signal }` (`this` = ejecutor; `executor` para funciones flecha). `stopTask` y `removeTask` abortan el `signal`.
   - **Decisión (opción A "honesta"):** una función no se puede matar. Si ignora la señal, `stopTask` resuelve `false` pasado `gracePeriod` y la tarea **sigue en `RUNNING`** hasta que termine sola (nunca hay dos ejecuciones simultáneas); `onAfterExecute` llega entonces con `killed: true`. Un `AbortError` / `signal.reason` tras una solicitud de detención se registra como detención, no como fallo.
-  - Fuera de alcance (posible mejora): `timeout` por tarea, `stopTask(id, { abandon: true })`, reintentos.
+  - Fuera de alcance (posible mejora): `stopTask(id, { abandon: true })`, reintentos. Un `timeout` se descartó a propósito (ver 5.6).
 - [x] **5.4** Mismo ciclo de vida que los procesos: estado, `duration`, `onBeforeExecute` / `onAfterExecute` (exactamente una vez), aislamiento de errores y aviso de solapamiento.
 - [x] **5.5** Tipos: unión `PTaskCommandDeclaration | PTaskTodoDeclaration` (`command` o `todo`, no ambos; `workPath` y `shell` solo en comandos), validada también en ejecución por `set()`.
+- [x] **5.6** Aviso de ejecución prolongada: `expectedDuration` (minutos). **Decisión:** no se implementa un `timeout` que corte o libere la tarea, porque permitiría iniciarla de nuevo con la anterior aún colgada y acumular ejecuciones colgadas. En su lugar un `warning` al superar la duración esperada y otro cada minuto (5, 6, 7...), sin alterar el estado. Se cancela en `finishTask`, no mantiene vivo el proceso (`unref`).
 - [x] **README.md** (con sección de migración desde 1.x) y versión **2.0.0** en `package.json`. No se publicó nada.
 
 ---

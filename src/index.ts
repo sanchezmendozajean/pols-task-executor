@@ -52,6 +52,12 @@ type PTaskDeclarationBase = {
 	id?: string
 	/** Sin programación la tarea solo se puede ejecutar manualmente con `runTask` */
 	schedule?: PSchedule | PSchedule[]
+	/**
+	 * Duración máxima esperada, en minutos (entero positivo). Si la ejecución la supera se escribe un aviso en el log, y
+	 * otro cada minuto mientras siga en ejecución ("lleva 5 minutos", "lleva 6 minutos"...). Solo avisa: no detiene ni
+	 * altera la tarea.
+	 */
+	expectedDuration?: number
 }
 
 /** Tarea que ejecuta un comando como un proceso */
@@ -91,6 +97,10 @@ export class PTaskSystem {
 	command!: PCommand
 	workPath?: string
 	shell?: boolean
+	/** Duración máxima esperada en minutos (ver `PTaskDeclaration.expectedDuration`) */
+	expectedDuration?: number
+	/** Temporizador de los avisos de ejecución prolongada; solo existe mientras la tarea está en ejecución */
+	slowTimer: ReturnType<typeof setTimeout> | null = null
 	/** Programación ya validada y normalizada (se calcula en `set`) */
 	compiledSchedules: PSchedule[] = []
 	status: PTaskStatuses = PTaskStatuses.REPOSE
@@ -109,6 +119,7 @@ export class PTaskSystem {
 			...this,
 			compiledSchedules: undefined,
 			process: undefined,
+			slowTimer: undefined,
 			abortController: undefined,
 			stopping: undefined
 		}
@@ -154,6 +165,10 @@ const timestampOf = (date: PDate) => {
 const errorBody = (error: unknown) => error instanceof Error ? error : String(error)
 
 const finishTask = (task: PTaskSystem) => {
+	if (task.slowTimer) {
+		clearTimeout(task.slowTimer)
+		task.slowTimer = null
+	}
 	task.status = PTaskStatuses.REPOSE
 	task.runningEnd = new PDate
 	task.duration = task.runningStart ? timestampOf(task.runningEnd) - timestampOf(task.runningStart) : null
@@ -204,6 +219,32 @@ const parseCommand = (command: string) => {
 	return parsed as string[]
 }
 
+/** Valida la duración esperada de una tarea (minutos, entero positivo) */
+const resolveExpectedDuration = (id: string, value: unknown) => {
+	if (value == null) return undefined
+	if (typeof value != 'number' || !Number.isInteger(value) || value < 1) {
+		throw new Error(`La propiedad "expectedDuration" de la tarea ${id} debe ser un número entero de minutos mayor o igual a 1`)
+	}
+	return value
+}
+
+/**
+ * Avisa en el log cuando la ejecución supera `expectedDuration`, y de nuevo cada minuto mientras siga en curso. Solo
+ * informa: no detiene la tarea ni cambia su estado. El temporizador no mantiene vivo el proceso y `finishTask` lo cancela.
+ */
+const watchDuration = (pTaskExecutor: PTaskExecutor, task: PTaskSystem) => {
+	const expected = task.expectedDuration
+	if (!expected) return
+
+	const warn = (minutes: number) => {
+		pTaskExecutor.log.warning({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} lleva ${minutes} ${minutes == 1 ? 'minuto' : 'minutos'} en ejecución (duración esperada: ${expected})` })
+		task.slowTimer = setTimeout(() => warn(minutes + 1), 60_000)
+		task.slowTimer.unref?.()
+	}
+	task.slowTimer = setTimeout(() => warn(expected), expected * 60_000)
+	task.slowTimer.unref?.()
+}
+
 /** Determina qué ejecuta la tarea (comando o función) y valida que la declaración sea coherente */
 const resolveCommand = (id: string, declaration: PTaskDeclaration): PCommand => {
 	const { command, todo, workPath, shell } = declaration as { command?: unknown, todo?: unknown, workPath?: unknown, shell?: unknown }
@@ -234,6 +275,7 @@ const run = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, typeOfExecution: P
 	task.process = null
 
 	pTaskExecutor.log.info({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} iniciada` })
+	watchDuration(pTaskExecutor, task)
 
 	try {
 		pTaskExecutor.onBeforeExecute?.({ task, type: typeOfExecution })
@@ -530,11 +572,11 @@ export class PTaskExecutor {
 	set(...taskDeclarations: PTaskDeclaration[]) {
 		const prepared = taskDeclarations.map(taskDeclaration => {
 			const id = taskDeclaration.id ?? crypto.randomUUID()
-			return { id, taskDeclaration, command: resolveCommand(id, taskDeclaration), compiledSchedules: compileSchedules(id, taskDeclaration.schedule) }
+			return { id, taskDeclaration, command: resolveCommand(id, taskDeclaration), expectedDuration: resolveExpectedDuration(id, taskDeclaration.expectedDuration), compiledSchedules: compileSchedules(id, taskDeclaration.schedule) }
 		})
 
 		const ids: string[] = []
-		for (const { id, taskDeclaration, command, compiledSchedules } of prepared) {
+		for (const { id, taskDeclaration, command, expectedDuration, compiledSchedules } of prepared) {
 			const isNew = !this.tasks[id]
 
 			const task = this.tasks[id] ?? new PTaskSystem
@@ -545,6 +587,7 @@ export class PTaskExecutor {
 			task.command = command
 			task.workPath = taskDeclaration.workPath
 			task.shell = taskDeclaration.shell
+			task.expectedDuration = expectedDuration
 			task.schedule = taskDeclaration.schedule
 			task.compiledSchedules = compiledSchedules
 
