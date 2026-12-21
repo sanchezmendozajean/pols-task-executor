@@ -116,7 +116,7 @@ Referencias a código: [src/index.ts](../src/index.ts).
 
 ## 5. Mejora: tareas como función (`todo`)
 
-`PCommand` ya admite `() => Promise<void>`, pero con el bug 1.2. Resolver 1.2 antes de empezar.
+Hecho (ver decisiones abajo). Partió de que una función en `command` ya funcionaba tras resolver el bug 1.2.
 
 ```ts
 tasks: [{
@@ -125,11 +125,14 @@ tasks: [{
 }]
 ```
 
-- [ ] **5.1** `todo` como nombre nuevo, manteniendo `command` como alias compatible.
-- [ ] **5.2** Soportar funciones síncronas y asíncronas.
-- [ ] **5.3** Pasar contexto `{ task, type, signal: AbortSignal }` para que `stopTask` pueda cancelar.
-- [ ] **5.4** Mismo ciclo de vida que los procesos: estado, `duration`, `onBeforeExecute` / `onAfterExecute`, manejo de errores.
-- [ ] **5.5** Tipos: exigir `command` **o** `todo` (unión discriminada); `workPath` solo aplica a comandos.
+- [x] **5.1** `todo` como nombre nuevo. **Decisión:** `command` ya **no** acepta funciones (cambio incompatible, versión 2.0.0): `set()` lanza un error que indica usar `todo`.
+- [x] **5.2** Funciones síncronas y asíncronas; el valor devuelto se ignora.
+- [x] **5.3** Contexto `{ executor, task, type, signal }` (`this` = ejecutor; `executor` para funciones flecha). `stopTask` y `removeTask` abortan el `signal`.
+  - **Decisión (opción A "honesta"):** una función no se puede matar. Si ignora la señal, `stopTask` resuelve `false` pasado `gracePeriod` y la tarea **sigue en `RUNNING`** hasta que termine sola (nunca hay dos ejecuciones simultáneas); `onAfterExecute` llega entonces con `killed: true`. Un `AbortError` / `signal.reason` tras una solicitud de detención se registra como detención, no como fallo.
+  - Fuera de alcance (posible mejora): `timeout` por tarea, `stopTask(id, { abandon: true })`, reintentos.
+- [x] **5.4** Mismo ciclo de vida que los procesos: estado, `duration`, `onBeforeExecute` / `onAfterExecute` (exactamente una vez), aislamiento de errores y aviso de solapamiento.
+- [x] **5.5** Tipos: unión `PTaskCommandDeclaration | PTaskTodoDeclaration` (`command` o `todo`, no ambos; `workPath` y `shell` solo en comandos), validada también en ejecución por `set()`.
+- [x] **README.md** (con sección de migración desde 1.x) y versión **2.0.0** en `package.json`. No se publicó nada.
 
 ---
 

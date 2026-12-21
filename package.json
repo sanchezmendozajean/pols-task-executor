@@ -1,6 +1,6 @@
 {
 	"name": "pols-task-executor",
-	"version": "1.8.1",
+	"version": "2.0.0",
 	"description": "Ejecutor de tareas programadas (comandos de shell o funciones) con un temporizador preciso que revisa las tareas pendientes en el segundo 00 de cada minuto",
 	"keywords": [
 		"scheduler",
