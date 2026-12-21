@@ -6,7 +6,9 @@
 	"types": "dist/index.d.ts",
 	"scripts": {
 		"build": "npx tsc",
-		"test": "npx ts-node-dev -r tsconfig-paths/register --project tsconfig.json",
+		"pretest": "node -e \"require('fs').rmSync('.test-dist', { recursive: true, force: true })\"",
+		"test": "tsc -p tsconfig.test.json && node --test \".test-dist/test/unit/*.test.js\"",
+		"test:manual": "npx ts-node-dev -r tsconfig-paths/register --project tsconfig.json",
 		"export": "npm run build && npm publish"
 	},
 	"author": "Jean Paul Sánchez mendoza",

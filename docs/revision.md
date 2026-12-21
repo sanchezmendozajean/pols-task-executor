@@ -88,10 +88,17 @@ Referencias a código: [src/index.ts](../src/index.ts).
 ## 4. Paquete
 
 - [ ] **4.1 devDependencies sin uso:** `express`, `body-parser`, `jsonwebtoken`, `mime-types`, `express-fileupload` (y sus `@types`).
-- [ ] **4.2 `ts-node-dev` no está declarado** y el script `test` no recibe archivo.
+- [ ] **4.2 `ts-node-dev` no está declarado** y el script `test` no recibe archivo. **Parcial:** `test` ahora ejecuta la suite automatizada (ver 4.5); el script anterior quedó como `test:manual` (sigue usando `ts-node-dev`, sin declarar, y sin archivo: pendiente).
 - [ ] **4.3 Sin `files` ni `exports`**, `description` vacía, sin `prepublishOnly: build`.
 - [ ] **4.4 `strict: false`** oculta `null`/`undefined` (ej. `task.process = null`).
-- [ ] **4.5 Sin tests automatizados:** probar el timer con fake timers, y `every` en particular.
+- [x] **4.5 Sin tests automatizados.** **Resuelto:** suite con el ejecutor de pruebas integrado de Node (`node:test`), sin dependencias nuevas. `npm test` compila (`tsconfig.test.json` → `.test-dist/`, ignorado por git y npm) y ejecuta `test/unit/*.test.ts`. **97 pruebas**, ~6 s:
+  - `schedule.test.ts`: `every` (1, 2, 5, 7, 45, 90), rango horario, `hours`/`minutes`, arreglos de programaciones, `validity`, filtros `months`/`days`/`weekDays` (AND) y validación al registrar (`set()` atómico, `startTime > endTime`, etc.), con el reloj simulado de `mock.timers` (12 horas se simulan en milisegundos).
+  - `timer.test.ts`: margen de 50 ms, autocorrección, despertar adelantado, tick repetido o atrasado, `start`/`stop`, logging.
+  - `execution.test.ts`: ciclo de vida de tareas de tipo función, eventos, solapamiento, aislamiento de errores, administración de tareas.
+  - `commands.test.ts` y `stop.test.ts`: procesos reales (script de apoyo `fixtures/child.ts`): salida por líneas, multibyte, variables, operadores rechazados, `shell: true`, ENOENT, `stopTask` sobre un árbol de procesos, escalado a SIGKILL, `removeTask`. Son independientes de la plataforma: en Linux/macOS ejercitan el camino real de `pgrep`.
+  - **Comprobación con mutaciones:** se reintrodujo cada defecto corregido (18 mutaciones) y la suite los detecta, salvo dos equivalentes: `integerOnly` en `every` (ya es redundante porque `tick` está truncado al minuto, 3.2) y la idempotencia de `end()` (solo se ejercita en Linux/macOS, donde un ejecutable inexistente no tiene `pid`; en Windows `cross-spawn` sí lo tiene).
+  - **Lección:** un nieto lanzado desde Node en Windows muere con su padre (libuv usa un *job object*), así que sin `detached` el test del árbol de procesos pasaba aunque `taskkill` no usara `/T`. El script de apoyo lanza el nieto `detached`.
+  - Requiere Node 22 o superior (`mock.timers` con `Date`, glob en `--test`). Pendiente: probar la suite en Linux/macOS.
 
 ---
 

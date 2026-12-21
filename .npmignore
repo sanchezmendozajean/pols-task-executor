@@ -1,1 +1,4 @@
 test/
+.test-dist
+tsconfig.test.json
+docs/
