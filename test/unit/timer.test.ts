@@ -10,7 +10,7 @@ import { fnTask, flush, makeLogger } from './helpers'
 const manualClock = (now: Date) => {
 	mock.timers.enable({ apis: ['Date'], now: now.getTime() })
 
-	const state = { callback: undefined as () => void, delay: undefined as number, active: 0, created: 0 }
+	const state = { callback: (() => { }) as () => void, delay: 0, active: 0, created: 0 }
 	mock.method(globalThis, 'setTimeout', ((callback: () => void, delay: number) => {
 		state.callback = callback
 		state.delay = delay

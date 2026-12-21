@@ -5,7 +5,7 @@ import os from 'os'
 import { PTaskExecutor, PTaskStatuses, PStdType, PTypeOfExecution } from '../../src/index'
 import { childCommand, makeLogger, waitFor } from './helpers'
 
-type PAfter = Parameters<PTaskExecutor['onAfterExecute']>[0]
+type PAfter = Parameters<NonNullable<PTaskExecutor['onAfterExecute']>>[0]
 
 /** Ejecutor con una tarea de tipo comando, un registro de su salida y de sus eventos */
 const build = (command: string, extra?: { shell?: boolean, workPath?: string }) => {
@@ -34,7 +34,7 @@ describe('tareas de tipo comando', () => {
 			{ code: 0, error: false, killed: false, type: PTypeOfExecution.MANUAL }
 		)
 		assert.equal(task.status, PTaskStatuses.REPOSE)
-		assert.ok(task.duration > 0)
+		assert.ok(task.duration! > 0)
 		assert.equal(log.find('info', 'Exitcode 0').length, 1)
 	})
 

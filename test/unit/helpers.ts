@@ -26,7 +26,7 @@ export const isAlive = (pid: number) => {
 	}
 }
 
-export type PLogEntry = { level: string, description: string, body?: unknown }
+export type PLogEntry = { level: string, description?: string, body?: unknown }
 
 /** Logger que guarda todo lo que recibe, para poder hacer afirmaciones sobre él */
 export const makeLogger = () => {

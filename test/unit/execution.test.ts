@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { PTaskExecutor, PTaskStatuses, PTypeOfExecution, PTaskDeclaration } from '../../src/index'
 import { fnTask, makeLogger, runClock, sleep, waitFor } from './helpers'
 
-type PAfter = Parameters<PTaskExecutor['onAfterExecute']>[0]
+type PAfter = Parameters<NonNullable<PTaskExecutor['onAfterExecute']>>[0]
 
 /** Ejecutor con una tarea de tipo función y un registro de lo que ocurre con ella */
 const build = (command: PTaskDeclaration['command'], extra?: Partial<PTaskDeclaration>) => {
@@ -65,18 +65,18 @@ describe('tareas de tipo función: ciclo de vida', () => {
 	})
 
 	test('runTask devuelve false mientras la tarea sigue en ejecución', async () => {
-		let release: () => void
+		let release: (() => void) | undefined
 		const { executor, after } = build(() => new Promise<void>(resolve => { release = resolve }))
 		assert.equal(executor.runTask('t'), true)
 		assert.equal(executor.runTask('t'), false)
 		await waitFor(() => !!release, 2000, 'que la función arranque')
-		release()
+		release!()
 		release = undefined
 		await waitFor(() => after.length == 1)
 
 		assert.equal(executor.runTask('t'), true)
 		await waitFor(() => !!release, 2000, 'que la segunda ejecución arranque')
-		release()
+		release!()
 		await waitFor(() => after.length == 2)
 	})
 
@@ -93,16 +93,16 @@ describe('tareas de tipo función: ciclo de vida', () => {
 		executor.runTask('t')
 		await waitFor(() => after.length == 1)
 		assert.ok(task.runningStart && task.runningEnd)
-		assert.ok(task.duration >= 100 && task.duration < 2000, `duration=${task.duration}`)
-		assert.equal(task.duration, task.runningEnd.timestamp - task.runningStart.timestamp)
+		assert.ok(task.duration! >= 100 && task.duration! < 2000, `duration=${task.duration}`)
+		assert.equal(task.duration, task.runningEnd!.timestamp! - task.runningStart!.timestamp!)
 	})
 
 	test('stopTask no aplica a funciones: devuelve false y la función termina sola', async () => {
-		let release: () => void
+		let release: (() => void) | undefined
 		const { executor, after } = build(() => new Promise<void>(resolve => { release = resolve }))
 		executor.runTask('t')
 		assert.equal(await executor.stopTask('t'), false)
-		release()
+		release!()
 		await waitFor(() => after.length == 1)
 	})
 })
@@ -141,7 +141,7 @@ describe('eventos onBeforeExecute y onAfterExecute', () => {
 
 describe('ejecución automática', () => {
 	test('si la ejecución anterior sigue en curso se omite y se deja un aviso solo cuando le tocaba ejecutarse', async () => {
-		let release: () => void
+		let release: (() => void) | undefined
 		let executions = 0
 		const { executor, log, task } = build(() => new Promise<void>(resolve => { executions++; release = resolve }))
 		executor.set({ id: 't', schedule: { minutes: [0, 1, 2] }, command: task.command })
@@ -149,13 +149,14 @@ describe('ejecución automática', () => {
 		await runClock(executor, new Date(2030, 2, 4, 0, 0), 6)
 		assert.equal(executions, 1, 'la tarea sigue en curso: solo hubo la primera ejecución')
 		assert.equal(log.find('warning', 'omitida').length, 2, 'avisos en los minutos 1 y 2, no en el resto')
-		release()
+		release!()
 	})
 
 	test('un error al revisar una tarea se registra y no impide revisar las demás', async () => {
 		const log = makeLogger()
 		const executor = new PTaskExecutor({ logger: log.logger, tasks: [fnTask('rota', { every: 1 }), fnTask('sana', { every: 1 })] })
-		executor.tasks.rota.compiledSchedules = null
+		const broken: { compiledSchedules: unknown } = executor.tasks.rota
+		broken.compiledSchedules = null
 
 		const runs = await runClock(executor, new Date(2030, 2, 4, 0, 0), 3)
 		assert.deepEqual(runs.sana, [0, 1, 2])
@@ -204,14 +205,14 @@ describe('administración de tareas', () => {
 	})
 
 	test('removeTask de una función en ejecución avisa que no se puede interrumpir, y no se vuelve a programar', async () => {
-		let release: () => void
+		let release: (() => void) | undefined
 		const { executor, log, after } = build(() => new Promise<void>(resolve => { release = resolve }))
 		executor.runTask('t')
 		assert.equal(executor.removeTask('t'), true)
 		assert.equal(log.find('warning', 'no se puede interrumpir').length, 1)
 
 		await waitFor(() => !!release, 2000, 'que la función arranque')
-		release()
+		release!()
 		await waitFor(() => after.length == 1)
 		const runs = await runClock(executor, new Date(2030, 2, 4, 0, 0), 3)
 		assert.equal(runs.t, undefined)

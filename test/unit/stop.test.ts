@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { PTaskExecutor, PTaskStatuses, PStdType } from '../../src/index'
 import { childCommand, isAlive, makeLogger, waitFor } from './helpers'
 
-type PAfter = Parameters<PTaskExecutor['onAfterExecute']>[0]
+type PAfter = Parameters<NonNullable<PTaskExecutor['onAfterExecute']>>[0]
 
 const executors: PTaskExecutor[] = []
 /** Pids de todos los nietos lanzados durante las pruebas, para poder eliminarlos si una prueba falla */
@@ -31,7 +31,7 @@ const build = (mode: string) => {
 	const start = async () => {
 		assert.equal(executor.runTask('t'), true)
 		await waitFor(() => !!grandchild() && (mode != 'stubborn' || out.includes('READY')), 15000, 'el proceso nieto')
-		assert.ok(isAlive(executor.tasks.t.process.pid), 'el proceso principal está vivo')
+		assert.ok(isAlive(executor.tasks.t.process!.pid!), 'el proceso principal está vivo')
 		assert.ok(isAlive(grandchild()), 'el proceso nieto está vivo')
 	}
 
@@ -61,7 +61,7 @@ describe('stopTask', () => {
 	test('termina el proceso y también a sus descendientes', async () => {
 		const { executor, after, grandchild, start, task } = build('tree')
 		await start()
-		const pid = task.process.pid
+		const pid = task.process!.pid!
 		const nieto = grandchild()
 
 		assert.equal(await executor.stopTask('t'), true)
@@ -95,7 +95,7 @@ describe('stopTask', () => {
 
 		out.length = 0
 		await start()
-		const pid = task.process.pid
+		const pid = task.process!.pid!
 		const nieto = grandchild()
 		assert.equal(await executor.stopTask('t'), true)
 		await waitFor(() => !isAlive(pid) && !isAlive(nieto), 5000)
@@ -105,7 +105,7 @@ describe('stopTask', () => {
 	test('un proceso que ignora SIGTERM se cierra igualmente (en Linux/macOS, tras escalar a SIGKILL)', async () => {
 		const { executor, log, after, grandchild, start, task } = build('stubborn')
 		await start()
-		const pid = task.process.pid
+		const pid = task.process!.pid!
 		const nieto = grandchild()
 
 		const startedAt = Date.now()
@@ -132,7 +132,7 @@ describe('removeTask con un comando en ejecución', () => {
 	test('detiene el proceso y a sus descendientes y elimina la tarea', async () => {
 		const { executor, after, grandchild, start, task } = build('tree')
 		await start()
-		const pid = task.process.pid
+		const pid = task.process!.pid!
 		const nieto = grandchild()
 
 		assert.equal(executor.removeTask('t'), true)

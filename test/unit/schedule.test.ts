@@ -145,11 +145,11 @@ describe('filtros de calendario (months, days, weekDays)', () => {
 describe('validación de la programación al registrar la tarea', () => {
 	const tryToSet = (schedule: unknown) => {
 		const executor = new PTaskExecutor({ logger: makeLogger().logger })
-		let error: Error
+		let error: Error | undefined
 		try {
 			executor.set({ id: 'tarea', schedule: schedule as never, command: () => { } })
 		} catch (e) {
-			error = e
+			error = e as Error
 		}
 		return { executor, error }
 	}
@@ -168,13 +168,13 @@ describe('validación de la programación al registrar la tarea', () => {
 		]) {
 			const { error } = tryToSet(schedule)
 			assert.ok(error, `debería rechazar ${JSON.stringify(schedule)}`)
-			assert.match(error.message, /elemento '0' \(ID tarea\)/)
+			assert.match(error!.message, /elemento '0' \(ID tarea\)/)
 		}
 	})
 
 	test('si un elemento del arreglo es inválido se indica su posición', () => {
 		const { error } = tryToSet([{ every: 5 }, { hours: [99] }])
-		assert.match(error.message, /elemento '1' \(ID tarea\)/)
+		assert.match(error!.message, /elemento '1' \(ID tarea\)/)
 	})
 
 	test('un valor que no es un objeto se rechaza', () => {
@@ -189,8 +189,8 @@ describe('validación de la programación al registrar la tarea', () => {
 
 	test('startTime posterior a endTime se rechaza (no se soportan rangos que cruzan la medianoche)', () => {
 		const { error } = tryToSet({ every: 5, startTime: '22:00', endTime: '06:00' })
-		assert.match(error.message, /no puede ser posterior a 'endTime'/)
-		assert.match(error.message, /medianoche/)
+		assert.match(error!.message, /no puede ser posterior a 'endTime'/)
+		assert.match(error!.message, /medianoche/)
 	})
 
 	test('startTime igual a endTime, o solo uno de los dos, es válido', () => {
