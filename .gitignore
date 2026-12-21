@@ -1,7 +1,6 @@
 node_modules
 dist
 package-lock.json
-src/index.ts
 salida.txt
 *.log
 .test-dist
