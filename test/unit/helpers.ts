@@ -99,4 +99,4 @@ export const runClock = async (
 export const noop = () => { }
 
 /** Crea una tarea de tipo función que no hace nada */
-export const fnTask = (id: string, schedule: PTaskDeclaration['schedule']): PTaskDeclaration => ({ id, schedule, command: noop })
+export const fnTask = (id: string, schedule: PTaskDeclaration['schedule']): PTaskDeclaration => ({ id, schedule, todo: noop })

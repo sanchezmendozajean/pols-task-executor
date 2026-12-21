@@ -147,7 +147,7 @@ describe('validación de la programación al registrar la tarea', () => {
 		const executor = new PTaskExecutor({ logger: makeLogger().logger })
 		let error: Error | undefined
 		try {
-			executor.set({ id: 'tarea', schedule: schedule as never, command: () => { } })
+			executor.set({ id: 'tarea', schedule: schedule as never, todo: () => { } })
 		} catch (e) {
 			error = e as Error
 		}

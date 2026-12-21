@@ -10,7 +10,28 @@ import os from 'os'
 /* pols-validator necesita conocer la clase de fecha para validar fechas */
 PRules.PDateClass = PDate
 
-export type PCommand = string | (() => void | Promise<void>)
+/** Contexto que recibe una función `todo` al ejecutarse */
+export type PTodoContext = {
+	/** Ejecutor que la lanzó (útil en funciones flecha, que no tienen `this`) */
+	executor: PTaskExecutor
+	task: PTaskSystem
+	type: PTypeOfExecution
+	/**
+	 * Se aborta cuando se pide detener la tarea (`stopTask` o `removeTask`). Una función no se puede matar: debe
+	 * atender la señal y terminar (ej. `fetch(url, { signal })`, o rechazar con `signal.reason`).
+	 */
+	signal: AbortSignal
+}
+
+/**
+ * Función que ejecuta una tarea (`todo`). Puede ser síncrona o asíncrona; el valor que devuelva se ignora. Si lanza un
+ * error o rechaza su promesa, la ejecución termina con error. Se invoca con el ejecutor como `this` y el contexto como
+ * primer argumento.
+ */
+export type PTodo = (this: PTaskExecutor, context: PTodoContext) => unknown
+
+/** Lo que ejecuta una tarea ya registrada: un comando (string) o una función (`todo`) */
+export type PCommand = string | PTodo
 
 export enum PStdType {
 	OUT = 'OUT',
@@ -27,15 +48,32 @@ export enum PTaskExecutorStatuses {
 	STOPPED = 'STOPPED'
 }
 
-export type PTaskDeclaration = {
+type PTaskDeclarationBase = {
 	id?: string
 	/** Sin programación la tarea solo se puede ejecutar manualmente con `runTask` */
 	schedule?: PSchedule | PSchedule[]
-	command: PCommand
-	workPath?: string
-	/** Ejecuta el comando (string) dentro de una shell, permitiendo pipes, "&&", redirecciones, etc. Por defecto false */
-	shell?: boolean
 }
+
+/** Tarea que ejecuta un comando como un proceso */
+export type PTaskCommandDeclaration = PTaskDeclarationBase & {
+	/** Comando a ejecutar: ejecutable y argumentos (ej. `node script.js --opcion`) */
+	command: string
+	workPath?: string
+	/** Ejecuta el comando dentro de una shell, permitiendo pipes, "&&", redirecciones, etc. Por defecto false */
+	shell?: boolean
+	todo?: never
+}
+
+/** Tarea que ejecuta una función dentro del mismo proceso */
+export type PTaskTodoDeclaration = PTaskDeclarationBase & {
+	todo: PTodo
+	command?: never
+	workPath?: never
+	shell?: never
+}
+
+/** Una tarea ejecuta un comando (`command`) o una función (`todo`), pero no ambos */
+export type PTaskDeclaration = PTaskCommandDeclaration | PTaskTodoDeclaration
 
 export type PTaskParams = {
 	tasks?: PTaskDeclaration[]
@@ -61,6 +99,8 @@ export class PTaskSystem {
 	/** Duración de la última ejecución en milisegundos */
 	duration: number | null = null
 	process: ReturnType<typeof spawn> | null = null
+	/** Solo en tareas de tipo función en ejecución: permite pedirle que termine (ver `PTodoContext.signal`) */
+	abortController: AbortController | null = null
 	/** Solicitud de detención en curso (ver `PTaskExecutor.stopTask`) */
 	stopping: { promise: Promise<boolean>, resolve: (stopped: boolean) => void } | null = null
 
@@ -69,6 +109,7 @@ export class PTaskSystem {
 			...this,
 			compiledSchedules: undefined,
 			process: undefined,
+			abortController: undefined,
 			stopping: undefined
 		}
 	}
@@ -163,6 +204,29 @@ const parseCommand = (command: string) => {
 	return parsed as string[]
 }
 
+/** Determina qué ejecuta la tarea (comando o función) y valida que la declaración sea coherente */
+const resolveCommand = (id: string, declaration: PTaskDeclaration): PCommand => {
+	const { command, todo, workPath, shell } = declaration as { command?: unknown, todo?: unknown, workPath?: unknown, shell?: unknown }
+
+	if (command != null && todo != null) {
+		throw new Error(`La tarea ${id} no puede tener "command" y "todo" a la vez`)
+	}
+	if (todo != null) {
+		if (typeof todo != 'function') throw new Error(`La propiedad "todo" de la tarea ${id} debe ser una función`)
+		if (workPath != null || shell != null) {
+			throw new Error(`La tarea ${id} usa "todo": "workPath" y "shell" solo aplican a las tareas de tipo comando ("command")`)
+		}
+		return todo as PTodo
+	}
+	if (typeof command == 'function') {
+		throw new Error(`La tarea ${id} usa una función en "command". Desde la versión 2 las funciones se declaran con "todo"`)
+	}
+	if (typeof command != 'string') {
+		throw new Error(`La tarea ${id} debe tener "command" (comando) o "todo" (función)`)
+	}
+	return command
+}
+
 const run = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, typeOfExecution: PTypeOfExecution) => {
 	task.status = PTaskStatuses.RUNNING
 	task.runningStart = new PDate
@@ -229,22 +293,39 @@ const run = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, typeOfExecution: P
 			}
 		} else {
 			const command = task.command
+			const controller = new AbortController()
+			task.abortController = controller
+			const context: PTodoContext = { executor: pTaskExecutor, task, type: typeOfExecution, signal: controller.signal }
 
 			/* Promise.resolve().then captura tanto errores síncronos como funciones que no retornan una promesa */
-			Promise.resolve().then(() => command.call(pTaskExecutor)).then(() => {
+			Promise.resolve().then(() => {
+				/* Si se pidió detener la tarea antes de que arrancara, la función no llega a ejecutarse */
+				controller.signal.throwIfAborted()
+				return command.call(pTaskExecutor, context)
+			}).then(() => {
 				finishTask(task)
 				pTaskExecutor.log.info({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} finalizada` })
 				return false
-			}, (error: Error) => {
+			}, (error: unknown) => {
 				finishTask(task)
-				pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} finalizada con error`, body: errorBody(error) })
+				/* Rechazar con la razón del aborto es la forma correcta de atender la señal: es una detención, no un fallo */
+				const stopped = controller.signal.aborted && (error === controller.signal.reason || (error as Error | undefined)?.name == 'AbortError')
+				if (stopped) {
+					pTaskExecutor.log.info({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} detenida` })
+				} else {
+					pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} finalizada con error`, body: errorBody(error) })
+				}
 				return true
 			}).then((hasError) => {
+				if (task.abortController === controller) task.abortController = null
+
+				const stopping = task.stopping
 				try {
-					pTaskExecutor.onAfterExecute?.({ task, type: typeOfExecution, code: hasError ? 1 : 0, error: hasError, killed: false })
+					pTaskExecutor.onAfterExecute?.({ task, type: typeOfExecution, code: hasError ? 1 : 0, error: hasError, killed: controller.signal.aborted })
 				} catch (error) {
 					pTaskExecutor.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} dio error en el evento "onAfterExecute"`, body: errorBody(error) })
 				}
+				stopping?.resolve(true)
 			})
 		}
 	} catch (error) {
@@ -443,17 +524,17 @@ export class PTaskExecutor {
 	}
 
 	/**
-	 * Registra o actualiza tareas. Valida la programación de todas antes de aplicar cambios: si alguna es inválida
-	 * lanza un error y no se registra ninguna de las recibidas.
+	 * Registra o actualiza tareas. Valida todas antes de aplicar cambios (qué ejecutan y su programación): si alguna es
+	 * inválida lanza un error y no se registra ninguna de las recibidas.
 	 */
 	set(...taskDeclarations: PTaskDeclaration[]) {
 		const prepared = taskDeclarations.map(taskDeclaration => {
 			const id = taskDeclaration.id ?? crypto.randomUUID()
-			return { id, taskDeclaration, compiledSchedules: compileSchedules(id, taskDeclaration.schedule) }
+			return { id, taskDeclaration, command: resolveCommand(id, taskDeclaration), compiledSchedules: compileSchedules(id, taskDeclaration.schedule) }
 		})
 
 		const ids: string[] = []
-		for (const { id, taskDeclaration, compiledSchedules } of prepared) {
+		for (const { id, taskDeclaration, command, compiledSchedules } of prepared) {
 			const isNew = !this.tasks[id]
 
 			const task = this.tasks[id] ?? new PTaskSystem
@@ -461,7 +542,7 @@ export class PTaskExecutor {
 				task.id = id
 				task.status = PTaskStatuses.REPOSE
 			}
-			task.command = taskDeclaration.command
+			task.command = command
 			task.workPath = taskDeclaration.workPath
 			task.shell = taskDeclaration.shell
 			task.schedule = taskDeclaration.schedule
@@ -497,21 +578,18 @@ export class PTaskExecutor {
 	}
 
 	/**
-	 * Elimina una tarea. Si es un comando en ejecución, se detiene (sin esperar a que termine). Las tareas de tipo
-	 * función no se pueden interrumpir: terminan su ejecución actual, pero ya no se vuelven a programar.
+	 * Elimina una tarea. Si está en ejecución se solicita su detención (ver `stopTask`) sin esperar el resultado: un
+	 * comando se termina; a una función se le aborta el `signal` y, si no lo atiende, termina por su cuenta. En ambos
+	 * casos la tarea ya no se vuelve a programar.
 	 */
 	removeTask(id: string) {
 		const task = this.tasks[id]
 		if (!task) return false
 
 		if (task.status == PTaskStatuses.RUNNING) {
-			if (task.process?.pid) {
-				this.stopTask(id).catch(error => {
-					this.log.error({ label: 'TASK-EXECUTOR', description: `No se pudo detener la tarea ${id} al eliminarla`, body: errorBody(error) })
-				})
-			} else {
-				this.log.warning({ label: 'TASK-EXECUTOR', description: `Tarea ${id} eliminada mientras se ejecuta; su ejecución actual no se puede interrumpir` })
-			}
+			this.stopTask(id).catch(error => {
+				this.log.error({ label: 'TASK-EXECUTOR', description: `No se pudo detener la tarea ${id} al eliminarla`, body: errorBody(error) })
+			})
 		}
 
 		delete this.tasks[id]
@@ -527,22 +605,26 @@ export class PTaskExecutor {
 	}
 
 	/**
-	 * Detiene una tarea en ejecución (el proceso y todos sus descendientes). Solo aplica a tareas de tipo comando.
+	 * Detiene una tarea en ejecución. Resuelve `true` cuando terminó, y `false` si la tarea no estaba en ejecución o no
+	 * terminó dentro del tiempo esperado. Si ya hay una detención en curso, la nueva llamada espera ese mismo resultado.
 	 *
-	 * Resuelve `true` cuando el proceso terminó, y `false` si la tarea no estaba en ejecución, no es un comando, o
-	 * no terminó dentro del tiempo esperado. Si ya hay una detención en curso, la nueva llamada espera ese mismo resultado.
-	 *
-	 * En Linux/macOS primero se envía SIGTERM y, si el proceso sigue vivo pasado `gracePeriod` (ms, 5000 por defecto),
-	 * SIGKILL. Si pasado otro `gracePeriod` sigue sin terminar, se resuelve `false`. En Windows el cierre es siempre
-	 * forzado y se resuelve `false` si no termina en `gracePeriod`.
+	 * - **Comando:** se termina el proceso y todos sus descendientes. En Linux/macOS primero se envía SIGTERM y, si el
+	 *   proceso sigue vivo pasado `gracePeriod` (ms, 5000 por defecto), SIGKILL; si pasado otro `gracePeriod` sigue sin
+	 *   terminar, se resuelve `false`. En Windows el cierre es siempre forzado y se resuelve `false` si no termina en
+	 *   `gracePeriod`.
+	 * - **Función (`todo`):** no se puede matar, solo pedirle que termine abortando su `signal`. Si no termina en
+	 *   `gracePeriod`, se resuelve `false` y la tarea **sigue en ejecución** (estado `RUNNING`, nunca habrá dos
+	 *   ejecuciones simultáneas) hasta que la función termine por su cuenta; entonces `onAfterExecute` llega con
+	 *   `killed: true`. Se puede volver a llamar a `stopTask` mientras tanto.
 	 */
 	async stopTask(id: string, { gracePeriod = 5000 }: { gracePeriod?: number } = {}): Promise<boolean> {
 		const task = this.tasks[id]
 		if (!task) throw new Error(`No existe tarea con id "${id}"`)
-		if (task.status != PTaskStatuses.RUNNING || !task.process?.pid) return false
+		const controller = task.abortController
+		const pid = task.process?.pid
+		if (task.status != PTaskStatuses.RUNNING || (!controller && !pid)) return false
 		if (task.stopping) return task.stopping.promise
 
-		const pid = task.process.pid
 		const timers: ReturnType<typeof setTimeout>[] = []
 
 		let resolvePromise!: (stopped: boolean) => void
@@ -557,13 +639,24 @@ export class PTaskExecutor {
 		}
 		task.stopping = stopping
 
-		/* Plazo final: si el proceso no termina (el evento "close" resuelve la promesa antes) se da por fallida la detención */
+		if (controller) {
+			/* Función: solo se le puede pedir que termine. Si no atiende la señal, la tarea sigue en ejecución */
+			controller.abort()
+			timers.push(setTimeout(() => {
+				this.log.warning({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} sigue en ejecución ${gracePeriod} ms después de solicitar su detención: la función no atiende el "signal"` })
+				stopping.resolve(false)
+			}, gracePeriod))
+			return stopping.promise
+		}
+
+		/* Comando (hay controller o pid, y aquí no hay controller). Plazo final: si el proceso no termina (el evento "close" resuelve la promesa antes) se da por fallida la detención */
+		const processId = pid as number
 		const giveUp = () => timers.push(setTimeout(() => {
 			this.log.error({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} no pudo ser detenida` })
 			stopping.resolve(false)
 		}, gracePeriod))
 
-		killTree(pid, 'SIGTERM')
+		killTree(processId, 'SIGTERM')
 
 		if (os.platform() == 'win32') {
 			/* taskkill ya es forzado, no hay una segunda etapa */
@@ -571,7 +664,7 @@ export class PTaskExecutor {
 		} else {
 			timers.push(setTimeout(() => {
 				this.log.warning({ label: 'TASK-EXECUTOR', description: `Tarea ${task.id} no terminó tras ${gracePeriod} ms, se fuerza su cierre` })
-				killTree(pid, 'SIGKILL')
+				killTree(processId, 'SIGKILL')
 				giveUp()
 			}, gracePeriod))
 		}

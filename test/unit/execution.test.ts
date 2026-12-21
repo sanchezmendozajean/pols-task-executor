@@ -1,14 +1,14 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { PTaskExecutor, PTaskStatuses, PTypeOfExecution, PTaskDeclaration } from '../../src/index'
+import { PTaskExecutor, PTaskStatuses, PTypeOfExecution, PTodo } from '../../src/index'
 import { fnTask, makeLogger, runClock, sleep, waitFor } from './helpers'
 
 type PAfter = Parameters<NonNullable<PTaskExecutor['onAfterExecute']>>[0]
 
 /** Ejecutor con una tarea de tipo función y un registro de lo que ocurre con ella */
-const build = (command: PTaskDeclaration['command'], extra?: Partial<PTaskDeclaration>) => {
+const build = (todo: PTodo) => {
 	const log = makeLogger()
-	const executor = new PTaskExecutor({ logger: log.logger, tasks: [{ id: 't', schedule: { every: 1 }, command, ...extra }] })
+	const executor = new PTaskExecutor({ logger: log.logger, tasks: [{ id: 't', schedule: { every: 1 }, todo }] })
 	const after: PAfter[] = []
 	const before: { type: PTypeOfExecution }[] = []
 	executor.onAfterExecute = (params) => { after.push(params) }
@@ -96,15 +96,6 @@ describe('tareas de tipo función: ciclo de vida', () => {
 		assert.ok(task.duration! >= 100 && task.duration! < 2000, `duration=${task.duration}`)
 		assert.equal(task.duration, task.runningEnd!.timestamp! - task.runningStart!.timestamp!)
 	})
-
-	test('stopTask no aplica a funciones: devuelve false y la función termina sola', async () => {
-		let release: (() => void) | undefined
-		const { executor, after } = build(() => new Promise<void>(resolve => { release = resolve }))
-		executor.runTask('t')
-		assert.equal(await executor.stopTask('t'), false)
-		release!()
-		await waitFor(() => after.length == 1)
-	})
 })
 
 describe('eventos onBeforeExecute y onAfterExecute', () => {
@@ -144,7 +135,7 @@ describe('ejecución automática', () => {
 		let release: (() => void) | undefined
 		let executions = 0
 		const { executor, log, task } = build(() => new Promise<void>(resolve => { executions++; release = resolve }))
-		executor.set({ id: 't', schedule: { minutes: [0, 1, 2] }, command: task.command })
+		executor.set({ id: 't', schedule: { minutes: [0, 1, 2] }, todo: task.command as PTodo })
 
 		await runClock(executor, new Date(2030, 2, 4, 0, 0), 6)
 		assert.equal(executions, 1, 'la tarea sigue en curso: solo hubo la primera ejecución')
@@ -168,7 +159,7 @@ describe('ejecución automática', () => {
 describe('administración de tareas', () => {
 	test('set devuelve los ids; sin id se genera uno único', () => {
 		const executor = new PTaskExecutor({ logger: makeLogger().logger })
-		const ids = executor.set(fnTask('a', undefined), { schedule: undefined, command: () => { } }, { schedule: undefined, command: () => { } })
+		const ids = executor.set(fnTask('a', undefined), { todo: () => { } }, { todo: () => { } })
 		assert.equal(ids[0], 'a')
 		assert.equal(new Set(ids).size, 3)
 		assert.match(ids[1], /^[0-9a-f-]{36}$/)
@@ -178,11 +169,10 @@ describe('administración de tareas', () => {
 	test('set sobre un id existente actualiza la tarea sin perder su estado', () => {
 		const { executor, task } = build(() => { })
 		task.status = PTaskStatuses.RUNNING
-		const replacement = () => { }
-		executor.set({ id: 't', schedule: { every: 9 }, command: replacement, workPath: 'x', shell: true })
+		executor.set({ id: 't', schedule: { every: 9 }, command: 'node -v', workPath: 'x', shell: true })
 		assert.equal(executor.tasks.t, task, 'es el mismo objeto')
 		assert.equal(task.status, PTaskStatuses.RUNNING)
-		assert.equal(task.command, replacement)
+		assert.equal(task.command, 'node -v')
 		assert.deepEqual([task.workPath, task.shell], ['x', true])
 		assert.equal((task.compiledSchedules[0] as { every: number }).every, 9)
 	})
@@ -202,19 +192,5 @@ describe('administración de tareas', () => {
 		assert.equal(executor.removeTask('t'), true)
 		assert.equal(executor.tasks.t, undefined)
 		assert.equal(executor.removeTask('t'), false)
-	})
-
-	test('removeTask de una función en ejecución avisa que no se puede interrumpir, y no se vuelve a programar', async () => {
-		let release: (() => void) | undefined
-		const { executor, log, after } = build(() => new Promise<void>(resolve => { release = resolve }))
-		executor.runTask('t')
-		assert.equal(executor.removeTask('t'), true)
-		assert.equal(log.find('warning', 'no se puede interrumpir').length, 1)
-
-		await waitFor(() => !!release, 2000, 'que la función arranque')
-		release!()
-		await waitFor(() => after.length == 1)
-		const runs = await runClock(executor, new Date(2030, 2, 4, 0, 0), 3)
-		assert.equal(runs.t, undefined)
 	})
 })
