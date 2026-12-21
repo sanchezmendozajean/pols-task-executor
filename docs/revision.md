@@ -87,10 +87,22 @@ Referencias a código: [src/index.ts](../src/index.ts).
 
 ## 4. Paquete
 
-- [ ] **4.1 devDependencies sin uso:** `express`, `body-parser`, `jsonwebtoken`, `mime-types`, `express-fileupload` (y sus `@types`).
-- [ ] **4.2 `ts-node-dev` no está declarado** y el script `test` no recibe archivo. **Parcial:** `test` ahora ejecuta la suite automatizada (ver 4.5); el script anterior quedó como `test:manual` (sigue usando `ts-node-dev`, sin declarar, y sin archivo: pendiente).
-- [ ] **4.3 Sin `files` ni `exports`**, `description` vacía, sin `prepublishOnly: build`.
-- [ ] **4.4 `strict: false`** oculta `null`/`undefined` (ej. `task.process = null`).
+- [x] **4.1 devDependencies sin uso.** **Resuelto:** se quitaron `@types/express`, `@types/body-parser`, `@types/express-fileupload`, `@types/jsonwebtoken` y `@types/mime-types` (ningún archivo usa esos paquetes).
+  - **No se tocaron** `eslint`, `@eslint/js`, `globals` y `typescript-eslint`: tampoco se usan (no hay archivo de configuración de ESLint), pero pueden formar parte de tu flujo de editor. Decisión tuya: quitarlos o añadir una configuración.
+- [x] **4.2 `ts-node-dev` no estaba declarado y el script no recibía archivo.** **Resuelto:** `ts-node-dev` ahora es devDependency y `test:manual` ejecuta `test/index.ts` (verificado: arranca y lista la tarea). `npm test` es la suite automatizada (4.5).
+  - `npm audit` informa 3 vulnerabilidades moderadas, todas en el árbol de `ts-node-dev` (`rimraf`/`glob`). Son solo de desarrollo: **0 en dependencias de producción** (`npm audit --omit=dev`).
+- [x] **4.3 Metadata de publicación.** **Resuelto** en `package.json`:
+  - `files: ["dist"]`: el paquete publicado tiene solo 3 archivos (`index.js`, `index.d.ts` y `package.json`, 9 kB). Antes habría incluido también `docs/` y otros.
+  - `exports` (con `types` primero y `./package.json`) y se quitó `module`, que apuntaba a un archivo CommonJS (un empaquetador lo habría tratado como ESM). **Cambio:** los imports profundos (`pols-task-executor/dist/index.js`) ya no están permitidos.
+  - `engines: { node: ">=18" }` para quien usa el paquete (las pruebas necesitan Node 22 o superior), `description` y `keywords`.
+  - `prepublishOnly: npm test && npm run build` (no se publica con las pruebas en rojo ni con `dist` desactualizado); `export` pasa a ser solo `npm publish`; `prebuild` limpia `dist`.
+  - `declarationMap` desactivado: los `.d.ts.map` apuntaban a `src/`, que no se publica.
+  - Verificado instalando el `.tgz` en un proyecto vacío: carga, ejecuta una tarea y los tipos resuelven bajo `strict` con `NodeNext`.
+- [x] **4.4 `strict: false`.** **Resuelto:** `strict: true` en `tsconfig.json` (y por tanto también en el de las pruebas); 0 errores. Cambios de tipos públicos que conviene conocer:
+  - `PTaskSystem`: `runningStart`, `runningEnd`, `duration`, `process` y `stopping` pasan de opcionales a `T | null` (siempre se inicializan en `null`); `PTaskExecutor.idTimer` es `... | null`.
+  - `PTaskDeclaration.schedule` y `PTaskSystem.schedule` son opcionales (una tarea sin programación solo se ejecuta con `runTask`; ya era así en el código).
+  - `onAfterExecute` recibe `code: number | null` (`null` si el proceso terminó por una señal, como ya ocurría en la práctica).
+  - Lógica: las comparaciones de fechas usan `timestampOf`, que lanza un error si la fecha es inválida (se registra por tarea) en lugar de comparar con `undefined`; los errores capturados se pasan al logger con `errorBody`; si `minutesDifference` devolviera `null`, la tarea no se ejecuta.
 - [x] **4.5 Sin tests automatizados.** **Resuelto:** suite con el ejecutor de pruebas integrado de Node (`node:test`), sin dependencias nuevas. `npm test` compila (`tsconfig.test.json` → `.test-dist/`, ignorado por git y npm) y ejecuta `test/unit/*.test.ts`. **97 pruebas**, ~6 s:
   - `schedule.test.ts`: `every` (1, 2, 5, 7, 45, 90), rango horario, `hours`/`minutes`, arreglos de programaciones, `validity`, filtros `months`/`days`/`weekDays` (AND) y validación al registrar (`set()` atómico, `startTime > endTime`, etc.), con el reloj simulado de `mock.timers` (12 horas se simulan en milisegundos).
   - `timer.test.ts`: margen de 50 ms, autocorrección, despertar adelantado, tick repetido o atrasado, `start`/`stop`, logging.

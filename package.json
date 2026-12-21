@@ -1,31 +1,49 @@
 {
 	"name": "pols-task-executor",
 	"version": "1.8.1",
+	"description": "Ejecutor de tareas programadas (comandos de shell o funciones) con un temporizador preciso que revisa las tareas pendientes en el segundo 00 de cada minuto",
+	"keywords": [
+		"scheduler",
+		"cron",
+		"task",
+		"timer",
+		"job",
+		"shell"
+	],
 	"main": "dist/index.js",
-	"module": "dist/index.js",
 	"types": "dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"dist"
+	],
+	"engines": {
+		"node": ">=18"
+	},
 	"scripts": {
-		"build": "npx tsc",
+		"prebuild": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
+		"build": "tsc",
 		"pretest": "node -e \"require('fs').rmSync('.test-dist', { recursive: true, force: true })\"",
 		"test": "tsc -p tsconfig.test.json && node --test \".test-dist/test/unit/*.test.js\"",
-		"test:manual": "npx ts-node-dev -r tsconfig-paths/register --project tsconfig.json",
-		"export": "npm run build && npm publish"
+		"test:manual": "ts-node-dev -r tsconfig-paths/register --project tsconfig.json test/index.ts",
+		"prepublishOnly": "npm test && npm run build",
+		"export": "npm publish"
 	},
 	"author": "Jean Paul Sánchez mendoza",
 	"license": "ISC",
-	"description": "",
 	"devDependencies": {
 		"@eslint/js": "^9.13.0",
-		"@types/body-parser": "^1.19.5",
 		"@types/cross-spawn": "^6.0.6",
-		"@types/express": "^5.0.0",
-		"@types/express-fileupload": "^1.5.1",
-		"@types/jsonwebtoken": "^9.0.7",
-		"@types/mime-types": "^2.1.4",
 		"@types/node": "^22.7.9",
 		"@types/shell-quote": "^1.7.5",
 		"eslint": "^9.13.0",
 		"globals": "^15.11.0",
+		"ts-node-dev": "^2.0.0",
 		"tsconfig-paths": "^4.2.0",
 		"typescript": "^5.6.3",
 		"typescript-eslint": "^8.11.0"
