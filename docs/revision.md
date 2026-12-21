@@ -144,3 +144,13 @@ tasks: [{
 3. Robustez (sección 2).
 4. Mejora `todo` (sección 5).
 5. Paquete y tests (sección 4), idealmente tests antes del paso 1.
+
+---
+
+## 6. Después de la revisión
+
+- [x] **6.1** CI en GitHub Actions (`.github/workflows/ci.yml`): Linux y Windows, Node 22 y 24. Es la forma de ejecutar `npm test` de forma nativa en Linux. **No se ha ejecutado aún** (requiere hacer push); la primera ejecución puede destapar fallos propios de Linux.
+- [x] **6.2** Documentado en el README: minutos perdidos tras una suspensión y comportamiento en el cambio de horario de verano.
+  - Hallazgo verificado con un reloj simulado en `America/New_York`: en el **retroceso** del horario de verano la hora repetida se omite completa. Causa: `tick` se reconstruye desde campos locales (`second = 0`), y en la hora ambigua eso resuelve a la primera ocurrencia, con un instante anterior a `lastTick`, que se descarta. Con `every: 15` se pierden 4 ejecuciones una vez al año. En el **adelanto** la hora inexistente no ejecuta nada (esperable).
+  - **Posible corrección (no aplicada, decisión pendiente):** construir `tick` desde el instante (`floor(timestamp / 60000) * 60000`) en vez de usar los setters. Entonces la hora repetida se evalúa dos veces: bien para `every`, pero una tarea de hora fija (`01:30`) correría dos veces ese día.
+- [ ] **6.3** Pendiente: ejecutar el CI y revisar su resultado; configurar o quitar ESLint (sin configuración ni script `lint`); `npm audit` (3 avisos moderados, solo en `ts-node-dev`); CHANGELOG; campo `repository`; verificar el ejemplo de `PLogger` del README.

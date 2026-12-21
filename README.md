@@ -106,6 +106,17 @@ Puntos a tener en cuenta:
 - Una programación inválida lanza un error al registrar la tarea (`set()` o el constructor), no al ejecutarla. `set()` es atómico: si una tarea es inválida, no se registra ninguna de las recibidas.
 - Si una tarea sigue en ejecución cuando le toca de nuevo, esa ejecución se **omite** y se registra un aviso. Nunca hay dos ejecuciones simultáneas de la misma tarea.
 
+### Qué pasa si el reloj o el proceso se detienen
+
+El temporizador evalúa **solo el minuto actual** cuando despierta; no recupera lo que se perdió:
+
+- **Suspensión o bloqueo.** Si el equipo se suspende, o el bucle de eventos queda bloqueado varios minutos, las ejecuciones de ese tramo **se pierden** y no se lanzan al volver. Con `every: 1` y un bloqueo de 10 minutos, las ejecuciones saltan de las 00:02 a las 00:12. Si una tarea no puede perderse, hay que ejecutarla manualmente con `runTask` al detectar el hueco.
+- **Reloj hacia atrás** (por ejemplo, una corrección de NTP). Un minuto ya evaluado no se vuelve a evaluar, así que no se duplican ejecuciones.
+- **Cambio de horario de verano** (solo si la hora local del sistema lo tiene):
+  - *Adelanto* (02:00 pasa a 03:00): las tareas programadas dentro de la hora que no existe no se ejecutan ese día. Una tarea `hours: [2], minutes: [30]` no corre.
+  - *Retroceso* (la hora 01:00-01:59 ocurre dos veces): la segunda pasada de esa hora **se omite completa**; una tarea `every: 15` pierde 4 ejecuciones ese día, y las de hora fija corren solo en la primera pasada.
+  - Si necesitas un comportamiento predecible, ejecuta el proceso con la zona horaria `UTC` (variable de entorno `TZ=UTC`) o programa fuera de las horas de cambio.
+
 ## Avisar de ejecuciones demasiado largas
 
 `expectedDuration` indica, en minutos (entero), cuánto debería durar como máximo una ejecución. Si se supera, se escribe un aviso en el log y otro **cada minuto** mientras siga en curso:
