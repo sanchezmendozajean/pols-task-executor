@@ -67,13 +67,24 @@ export class PTaskSystem {
 	}
 }
 
+/**
+ * Programación de una tarea. Todas las fechas y horas se interpretan en la **hora local** del sistema donde corre el
+ * proceso (no hay opción de zona horaria).
+ *
+ * Los filtros `months`, `days` y `weekDays` se combinan con **AND**: si se indican `days` y `weekDays` la tarea solo se
+ * ejecuta cuando se cumplen ambos (a diferencia de cron, que usa OR entre día del mes y día de la semana).
+ */
 export type PSchedule = {
+	/** Vigencia de la programación. Una fecha sin hora equivale a las 00:00 de ese día (también `endDate`) */
 	validity?: {
 		startDate?: string | PDate | Date
 		endDate?: string | PDate | Date
 	}
+	/** Días de la semana, 0 (domingo) a 6 (sábado) */
 	weekDays?: number[]
+	/** Días del mes, 1 a 31 */
 	days?: number[]
+	/** Meses, 1 a 12 */
 	months?: number[]
 } & ({
 	minutes?: number[]
@@ -284,10 +295,17 @@ const compileSchedules = (id: string, schedule: PTaskDeclaration['schedule']): P
 	return compiled
 }
 
+/**
+ * Margen (ms) con el que el temporizador despierta después del segundo 00. setTimeout puede disparar uno o dos
+ * milisegundos antes de lo pedido; el margen evita evaluar el minuto anterior. Si aun así despertara antes, el
+ * siguiente temporizador se calcula desde el reloj real y vuelve a disparar unos milisegundos después (ver `lastTick`).
+ */
+const TIMER_MARGIN_MS = 50
+
 const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 	const now = new PDate
 
-	const interval = 1000 * (60 - now.second) - now.millisecond + 500
+	const interval = 1000 * (60 - now.second) - now.millisecond + TIMER_MARGIN_MS
 
 	/* Define el temporizador para que se ejecute en el segundo cero del siguiente minuto */
 	pTaskExecutor.idTimer = setTimeout(
@@ -298,8 +316,8 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 	if (!execute) return
 
 	/*
-	 * Minuto que se está evaluando: el instante actual sin segundos ni milisegundos (el temporizador despierta en el
-	 * segundo 00.5, ese medio segundo es solo un margen de seguridad y no debe participar en las comparaciones).
+	 * Minuto que se está evaluando: el instante actual sin segundos ni milisegundos (el temporizador despierta unos
+	 * milisegundos después del segundo 00, ese margen no debe participar en las comparaciones).
 	 */
 	const tick = now.clone()
 	tick.second = 0
@@ -309,7 +327,7 @@ const onInterval = (pTaskExecutor: PTaskExecutor, execute: boolean) => {
 	if (pTaskExecutor.lastTick != null && tick.timestamp <= pTaskExecutor.lastTick) return
 	pTaskExecutor.lastTick = tick.timestamp
 
-	pTaskExecutor.log.info({ label: 'TASK-EXECUTOR', description: 'Revisando tareas a ejecutar' })
+	pTaskExecutor.log.debug({ label: 'TASK-EXECUTOR', description: 'Revisando tareas a ejecutar' })
 	for (const task of Object.values(pTaskExecutor.tasks)) {
 		/* Un error con una tarea no debe impedir la revisión de las demás ni tumbar el proceso */
 		try {
@@ -367,6 +385,7 @@ const checkTask = (pTaskExecutor: PTaskExecutor, task: PTaskSystem, tick: PDate)
 			continue
 		}
 		success = true
+		break
 	}
 
 	if (!success) return
@@ -542,8 +561,17 @@ export class PTaskExecutor {
 		return stopping.promise
 	}
 
+	private _log?: {
+		info: (params: PLoggerLogParams) => void
+		warning: (params: PLoggerLogParams) => void
+		error: (params: PLoggerLogParams) => void
+		debug: (params: PLoggerLogParams) => void
+		system: (params: PLoggerLogParams) => void
+	}
+
+	/** Se crea una sola vez; cada método lee `this.logger` al invocarse, así que cambiar el logger sigue funcionando */
 	get log() {
-		return {
+		return this._log ??= {
 			info: (params: PLoggerLogParams) => this.logger?.info(params),
 			warning: (params: PLoggerLogParams) => this.logger?.warning(params),
 			error: (params: PLoggerLogParams) => this.logger?.error(params),

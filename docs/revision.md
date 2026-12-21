@@ -77,11 +77,11 @@ Referencias a código: [src/index.ts](../src/index.ts).
 - [x] **3.2 Tick truncado al minuto** ([index.ts:243](../src/index.ts#L243)): todas las comparaciones usan `tick` (instante actual con segundos y ms en 0), no `now` (que llega con `:00.5`).
   - `lastTick` guarda el último minuto evaluado: si el reloj retrocede o el temporizador dispara dos veces en el mismo minuto, no se vuelve a evaluar.
   - Verificado con reloj simulado: `every` 7 y 5 con rango horario, `hours/minutes`, arreglos de schedules, tick repetido y tick atrasado.
-- [ ] **3.3 Offset de +500 ms** ([index.ts:152](../src/index.ts#L152)): seguro pero retrasa cada tarea 0,5 s. Con 20-50 ms bastaría una vez el tick esté truncado.
-- [ ] **3.4 Log ruidoso:** `log.info('Revisando tareas…')` cada minuto → pasar a `debug`. El getter `log` crea un objeto nuevo en cada acceso.
-- [ ] **3.5 Semántica de `days` + `weekDays`:** se combinan con AND; cron usa OR. Documentar o decidir.
-- [ ] **3.6 Zona horaria:** se usa hora local sin opción de elegir otra. Documentar.
-- [ ] **3.7 `success` sin `break`:** al cumplirse un schedule se siguen evaluando los demás (menor).
+- [x] **3.3 Offset de +500 ms.** **Resuelto:** constante `TIMER_MARGIN_MS = 50` (las tareas arrancan ~50 ms después del segundo 00 en lugar de 500). Si `setTimeout` despertara antes de tiempo (:59.999), `lastTick` evita repetir el minuto ya evaluado y el siguiente temporizador se calcula desde el reloj real (~51 ms). Verificado con reloj simulado.
+- [x] **3.4 Log ruidoso.** **Resuelto:** "Revisando tareas a ejecutar" pasa a `debug`. El getter `log` ahora crea el objeto una sola vez (cada método lee `this.logger` al invocarse, así que reasignar `logger` sigue funcionando).
+- [x] **3.5 Semántica de `days` + `weekDays`.** **Decidido:** se mantiene AND (comportamiento actual) y se documenta en el JSDoc de `PSchedule`, indicando la diferencia con cron.
+- [x] **3.6 Zona horaria.** **Decidido:** se mantiene la hora local del sistema, sin opción de zona horaria; documentado en el JSDoc de `PSchedule`. También se documenta que una fecha sin hora equivale a las 00:00 (incluida `endDate`, ver 1.4).
+- [x] **3.7 `success` sin `break`.** **Resuelto:** en cuanto un schedule coincide se deja de evaluar el resto.
 
 ---
 
