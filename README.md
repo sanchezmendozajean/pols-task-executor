@@ -116,6 +116,7 @@ El temporizador evalúa **solo el minuto actual** cuando despierta; no recupera 
   - *Adelanto* (02:00 pasa a 03:00): las tareas programadas dentro de la hora que no existe no se ejecutan ese día. Una tarea `hours: [2], minutes: [30]` no corre.
   - *Retroceso* (la hora 01:00-01:59 ocurre dos veces): la segunda pasada de esa hora **se omite completa**; una tarea `every: 15` pierde 4 ejecuciones ese día, y las de hora fija corren solo en la primera pasada.
   - Si necesitas un comportamiento predecible, ejecuta el proceso con la zona horaria `UTC` (variable de entorno `TZ=UTC`) o programa fuera de las horas de cambio.
+  - Es una decisión consciente: lo que sería correcto depende del uso (una tarea de hora fija no debería correr dos veces, pero una periódica no debería perder ejecuciones) y se prefirió no imponer una de las dos.
 
 ## Avisar de ejecuciones demasiado largas
 
